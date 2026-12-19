@@ -33,7 +33,7 @@ def _band_of(channel):
         ch = int(channel)
     except (ValueError, TypeError):
         return None
-    return "2.4" if ch <= 14 else "5"
+    return "2" if ch <= 14 else "5"
 
 
 def _attacks_for(preset):

@@ -196,6 +196,17 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.preview('oneshot')
 
+    def test_band_24_filter_keeps_2ghz_targets(self):
+        req = orchestrator.build_request('wlan1', {
+            'name': 'pixie', 'attacks': ('wps',), 'band': '2.4',
+            'ignore_cracked': False})
+        self.assertEqual(req.bands, '2')
+        self.assertEqual(len(orchestrator._filtered([dict(TARGET)], req, req.preset)), 1)
+        req5 = orchestrator.build_request('wlan1', {
+            'name': 'pixie', 'attacks': ('wps',), 'band': '5',
+            'ignore_cracked': False})
+        self.assertEqual(len(orchestrator._filtered([dict(TARGET)], req5, req5.preset)), 0)
+
     def test_wps_modes_skip_non_wps_targets(self):
         self.jobs.networks = [dict(TARGET, wps=None)]
         with self.assertRaises(ValueError):
