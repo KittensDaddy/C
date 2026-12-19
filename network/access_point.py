@@ -72,12 +72,16 @@ def ip_unit():
     return (
         '[Unit]\n'
         'Description=wifi-box access point address\n'
-        'After=local-fs.target\n'
+        'After=local-fs.target sys-subsystem-net-devices-%s.device\n'
+        'Wants=sys-subsystem-net-devices-%s.device\n'
         'Before=wifibox-ap.service wifibox-dnsmasq.service wifibox.service\n'
         '\n'
         '[Service]\n'
         'Type=oneshot\n'
         'RemainAfterExit=yes\n'
+        'ExecStartPre=/bin/sh -c \'i=0; while [ $i -lt 50 ]; do '
+        '[ -e /sys/class/net/%s ] && exit 0; i=$((i+1)); sleep 0.2; done; '
+        'exit 1\'\n'
         'ExecStart=/sbin/ip link set %s up\n'
         'ExecStart=-/sbin/ip addr flush dev %s scope global\n'
         'ExecStart=/sbin/ip addr replace %s/%s dev %s\n'
@@ -85,7 +89,8 @@ def ip_unit():
         '\n'
         '[Install]\n'
         'WantedBy=multi-user.target\n'
-        % (AP_INTERFACE, AP_INTERFACE, AP_ADDRESS, AP_PREFIX, AP_INTERFACE,
+        % (AP_INTERFACE, AP_INTERFACE, AP_INTERFACE, AP_INTERFACE,
+           AP_INTERFACE, AP_ADDRESS, AP_PREFIX, AP_INTERFACE,
            AP_ADDRESS, AP_PREFIX, AP_INTERFACE)
     )
 
