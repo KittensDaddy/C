@@ -304,6 +304,10 @@ class JobController:
             rows = [deepcopy(n) for n in self.networks if config._norm_bssid(n['bssid']) in wanted]
             if len(rows) != len(wanted):
                 raise ValueError('Selection is stale; scan and select targets again')
+            if mode in ('pixie', 'wps'):
+                rows = [r for r in rows if r.get('wps')]
+                if not rows:
+                    raise ValueError('Selected networks do not advertise WPS')
             req, targets = self._build_request(mode, adapter, settings, rows)
             if not targets:
                 raise ValueError('No selected targets remain after filters and exclusions')
@@ -336,6 +340,10 @@ class JobController:
                 eligible = [deepcopy(row) for row in rows if not row.get('excluded')]
                 if stop.is_set():
                     return dict(ok=False, cancelled=True, error=None)
+                if mode in ('pixie', 'wps'):
+                    eligible = [r for r in eligible if r.get('wps')]
+                    if not eligible:
+                        return dict(ok=False, error='No eligible WPS targets found')
                 if not eligible:
                     return dict(ok=False, error='No eligible targets found')
                 max_targets = str(settings['max_targets']) if settings['max_targets'] else 'All'

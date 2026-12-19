@@ -196,6 +196,14 @@ class JobTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.preview('oneshot')
 
+    def test_wps_modes_skip_non_wps_targets(self):
+        self.jobs.networks = [dict(TARGET, wps=None)]
+        with self.assertRaises(ValueError):
+            self.preview('pixie')
+        self.jobs.networks = [TARGET, dict(TARGET, bssid='02:00:00:00:00:02', wps=None)]
+        preview = self.jobs.preview('wps', [TARGET['bssid'], '02:00:00:00:00:02'])
+        self.assertEqual([t['bssid'] for t in preview['targets']], [TARGET['bssid']])
+
     def test_preview_retains_settings_and_targets(self):
         preview = self.preview()
         self.jobs.update_settings(dict(DEFAULTS, wps_seconds=120))

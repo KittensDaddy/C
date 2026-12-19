@@ -71,6 +71,7 @@ PIN_HOLD_SEC = 12
 BEACON_SOFT_SEC = 15
 ASSOC_SOFT_SEC = 35
 NO_M3_SOFT_SEC = 18  # M1 seen but no M3 — don't burn full pixie timeout
+NO_M1_SOFT_SEC = 18  # associated but no WPS M1 — locked/disabled AP
 
 _STDBUF = shutil.which("stdbuf") or (
     "/usr/bin/stdbuf" if os.path.exists("/usr/bin/stdbuf") else None)
@@ -418,6 +419,16 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                     emit(AttackEvent(EventType.FAILED, essid=essid, bssid=bssid,
                                      detail="no assoc"))
                     break
+                # Associated but no WPS M1 — AP is locked/deauthing WPS;
+                # don't burn the full 60s timeout on every non-WPS AP.
+                if (t_assoc is not None and t_m1 is None and t_pixie is None
+                        and (now - t_assoc) > NO_M1_SOFT_SEC):
+                    fail_reason = "no m1"
+                    tools.log("wps SOFT: no M1 %.0fs after assoc %s" % (
+                        now - t_assoc, bssid))
+                    emit(AttackEvent(EventType.FAILED, essid=essid, bssid=bssid,
+                                     detail="no m1"))
+                    break
                 # Got M1 but never M3/pixie — AP isn't handing pixie material.
                 if (t_m1 is not None and t_m3 is None and t_pixie is None
                         and (now - t_m1) > NO_M3_SOFT_SEC):
@@ -611,7 +622,7 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None,
     # retry the same target with bully (wifite's other WPS engine).
     if (not r.get("ok") and not r.get("cancelled") and not r.get("skipped")
             and tool != "bully"
-            and r.get("reason") in ("no beacon", "no assoc", "no m3")
+            and r.get("reason") in ("no beacon", "no assoc")
             and not (stop_flag and stop_flag.is_set())
             and tools.tool_ok(tools.BULLY)):
         methods_tried.append("bully_pixie")
