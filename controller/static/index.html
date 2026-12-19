@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#080e0a">
+  <meta name="color-scheme" content="dark">
+  <title>WiFi Box · Controller</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header><h1>wifi-box<span class="signal" aria-hidden="true">&gt;_</span></h1><span id="connection" role="status">Connecting</span></header>
+  <main>
+    <p id="message" role="alert" hidden></p>
+    <section id="login" class="panel">
+      <h2>Connect to your box</h2>
+      <p class="muted">Leave username blank and enter the controller password.</p>
+      <form id="login-form">
+        <label>Username<input id="username" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false"></label>
+        <label>Password<input id="password" name="password" type="password" autocomplete="current-password" required></label>
+        <button>Sign in</button>
+      </form>
+    </section>
+    <div id="controller" hidden>
+      <section id="networks" data-page>
+        <div class="heading"><h2>Networks</h2><button id="scan">Scan</button></div>
+        <div class="filters"><label>Band<select id="band"><option>Both</option><option value="2.4">2.4 GHz</option><option value="5">5 GHz</option></select></label><label>Minimum signal<select id="signal"><option value="Off">Any</option><option value="-30">-30</option><option value="-40">-40</option><option value="-50">-50</option><option value="-60">-60</option><option value="-70">-70</option><option value="-80">-80</option><option value="-90">-90</option></select></label></div>
+        <div class="heading"><p id="selection-count">0 selected</p><button id="clear" class="quiet">Clear</button></div>
+        <div id="network-list" class="stack"></div>
+        <button id="to-run" class="wide">Review selected networks →</button>
+      </section>
+      <section id="run" data-page hidden>
+        <h2>Run</h2>
+        <div class="panel" id="run-setup">
+          <label>Mode<select id="mode">
+            <option value="pixie">Pixie (reaver)</option>
+            <option value="oneshot">OneShot</option>
+            <option value="wps">WPS Pixie + OneShot</option>
+            <option value="pmkid">PMKID</option>
+            <option value="wpa">WPA Handshake</option>
+          </select></label>
+          <p class="muted" id="mode-summary"></p>
+          <button id="auto" class="wide">Scan &amp; attack all eligible</button>
+          <button id="review" class="wide quiet">Review selected networks</button>
+        </div>
+        <div id="preview" class="panel" hidden><h3>Ready to run</h3><div id="preview-targets"></div><pre id="preview-plan"></pre><button id="start" class="wide">Start run</button></div>
+        <div id="live" class="panel" aria-live="polite"><div class="heading"><h3 id="job-title">No active job</h3><span id="job-status">Idle</span></div><p id="job-target">Choose networks to begin.</p><p id="job-phase" class="phase"></p><p id="job-detail"></p><div id="job-facts" class="job-facts"></div><div class="countdown"><span id="countdown">—</span><small>seconds remaining<br>in this phase</small></div><progress id="phase-progress" aria-label="Phase elapsed" hidden></progress><p id="counters"></p><p id="job-error"></p><button id="stop" class="danger wide" hidden>Stop</button><p class="muted">Work continues when Safari is closed or your phone locks.</p></div>
+        <div class="panel" id="activity-panel"><h3>Activity console</h3><div class="console-toolbar"><span id="job-elapsed">00:00 elapsed</span><span id="activity-count">0 events</span></div><div id="activity-log" class="activity-log" tabindex="0" role="region" aria-label="Job activity"><p id="activity-empty">Waiting for a scan or run.</p><ol id="activity-list"></ol></div></div>
+      </section>
+      <section id="results" data-page hidden>
+        <div class="heading"><h2>Results</h2><button id="refresh-results" class="quiet">Refresh</button></div>
+        <h3>Saved credentials</h3><div id="credentials" class="stack"></div>
+        <h3>Captures</h3><div id="captures" class="stack"></div>
+      </section>
+      <section id="cameras" data-page hidden>
+        <div class="heading"><h2>Cameras</h2><button id="scan-cameras">Scan</button></div>
+        <div id="camera-list" class="stack"></div>
+        <h3>Saved cameras</h3><div id="saved-cameras" class="stack"></div>
+      </section>
+      <section id="system" data-page hidden>
+        <div class="heading"><h2>System</h2><button id="refresh-syscheck" class="quiet">Refresh</button></div>
+        <div id="syscheck" class="panel"></div>
+      </section>
+      <section id="settings" data-page hidden>
+        <h2>Settings</h2>
+        <div id="device" class="panel"></div>
+        <form id="settings-form" class="panel">
+          <div id="settings-fields" class="stack"></div>
+          <label class="checkbox-label"><input type="checkbox" id="ignore-cracked"> Skip networks with a saved password</label>
+          <label>Maximum targets per auto attack (0 = all)<input id="max-targets" type="number" inputmode="numeric" min="0" max="100" required></label>
+          <label>Excluded network names<textarea id="excluded-essids" rows="2" placeholder="One name per line"></textarea></label>
+          <label>Excluded BSSIDs<textarea id="excluded-bssids" rows="2" placeholder="One AA:BB:CC:DD:EE:FF per line"></textarea></label>
+          <p class="muted">Set either deauth value to 0 for passive capture. Home networks and the controller access point are always excluded.</p>
+          <button>Save settings</button>
+        </form>
+        <button id="logout" class="quiet wide">Sign out</button>
+        <p class="muted">The Pi hosts its own access point. If your phone drops off, reconnect to the blank Wi-Fi name and reopen wifibox.local:8080; running jobs continue.</p>
+      </section>
+      <nav aria-label="Controller tabs">
+        <button data-tab="networks" aria-current="page">Networks</button>
+        <button data-tab="run">Run</button>
+        <button data-tab="results">Results</button>
+        <button data-tab="cameras">Cams</button>
+        <button data-tab="system">System</button>
+        <button data-tab="settings">Settings</button>
+      </nav>
+    </div>
+  </main>
+</body>
+</html>

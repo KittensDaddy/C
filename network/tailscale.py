@@ -100,20 +100,3 @@ def reachable():
     if status() != "up":
         return False
     return ping_server()
-
-
-def icon():
-    """Return (char, color) for status bar."""
-    from ui import theme
-    s = status()
-    if s == "up":
-        ok = ping_server()
-        return ("TS", accent() if ok else highlight())
-    if s == "logged_out":
-        return ("TS", theme.palette()["highlight"])
-    return ("TS", (255, 0, 0))
-
-
-def accent():
-    from ui import theme
-    return theme.accent_color()

@@ -102,43 +102,29 @@ setup_user() {
 
 # ---- [3] hardware ---------------------------------------------------------
 enable_hardware() {
-    step 3 "Enabling SPI, I2C, and HAT button pull-ups..."
+    step 3 "Enabling I2C (optional battery sensor only; no LCD HAT)..."
     local conf=""
     for c in /boot/firmware/config.txt /boot/config.txt; do
         [[ -f "$c" ]] && conf="$c" && break
     done
-    if [[ -z "$conf" ]]; then
-        warn "config.txt not found; enable SPI/I2C manually via raspi-config."
-        return
-    fi
     local added=0
-    if ! grep -q "^dtparam=spi=on" "$conf"; then
-        echo "dtparam=spi=on" >> "$conf"
-        info "added dtparam=spi=on"
-        added=1
-    fi
-    if ! grep -q "^dtparam=i2c_arm=on" "$conf"; then
+    if [[ -n "$conf" ]] && ! grep -q "^dtparam=i2c_arm=on" "$conf"; then
         echo "dtparam=i2c_arm=on" >> "$conf"
         info "added dtparam=i2c_arm=on"
         added=1
     fi
-    if ! grep -q "^gpio=6,19,5,26,13,21,20,16=pu" "$conf"; then
-        echo "gpio=6,19,5,26,13,21,20,16=pu" >> "$conf"
-        info "added gpio pull-ups for HAT buttons"
-        added=1
-    fi
-    # The battery sensor needs /dev/i2c-1, which only appears when the i2c-dev
-    # module is loaded. dtparam=i2c_arm=on enables the controller but not this.
+    # The INA219 battery sensor needs /dev/i2c-1, which only appears when the
+    # i2c-dev module is loaded. No SPI/GPIO setup is needed without the HAT.
     if ! grep -q "^i2c-dev" /etc/modules 2>/dev/null; then
         echo "i2c-dev" >> /etc/modules
         info "added i2c-dev to /etc/modules"
         added=1
     fi
-    modprobe i2c-dev >> "$LOG" 2>&1 || true   # load now so it works pre-reboot
+    modprobe i2c-dev >> "$LOG" 2>&1 || true
     if [[ $added -eq 1 ]]; then
-        ok "Hardware config updated ($conf)"
+        ok "I2C config updated"
     else
-        ok "Hardware config already up-to-date"
+        ok "I2C config already up-to-date"
     fi
 }
 
@@ -152,11 +138,11 @@ install_packages() {
 
     local pkgs=(
         python3
-        python3-pil
-        python3-lgpio python3-spidev python3-smbus2 i2c-tools
+        python3-smbus2 i2c-tools
+        hostapd dnsmasq
         aircrack-ng reaver bully pixiewps hcxtools hcxdumptool
         wireless-tools iw iproute2
-        network-manager wpasupplicant curl git
+        network-manager wpasupplicant curl git avahi-daemon
         build-essential
         tailscale
     )
@@ -237,6 +223,28 @@ Driver=brcmfmac
 Name=wl0
 EOF
     info "wrote $f (applies after reboot)"
+    # DietPi masks 80-net-setup-link.rules, so .link files alone do not rename
+    # the Broadcom device. Apply the same driver match explicitly as well.
+    cat > /etc/udev/rules.d/70-wifibox-internal.rules <<'EOF'
+SUBSYSTEM=="net", ACTION=="add", DRIVERS=="brcmfmac", NAME="wl0"
+EOF
+    # DietPi's ifupdown pins its standalone supplicant/DHCP to an interface.
+    # Keep that management stanza on the onboard radio after USB enumeration
+    # changes; NetworkManager installations without this stanza are untouched.
+    python3 - <<'PY'
+from pathlib import Path
+import re
+path = Path('/etc/network/interfaces')
+if path.exists():
+    text = path.read_text()
+    if re.search(r'^iface wlan0 inet dhcp\s*$', text, re.M) and 'wpa-conf /etc/wpa_supplicant/wpa_supplicant.conf' in text:
+        backup = path.with_name('interfaces.pre-wifibox-phone')
+        if not backup.exists():
+            backup.write_text(text)
+        text = re.sub(r'^(allow-hotplug|auto) wlan0\s*$', r'\1 wl0', text, flags=re.M)
+        text = re.sub(r'^iface wlan0 inet dhcp\s*$', 'iface wl0 inet dhcp', text, flags=re.M)
+        path.write_text(text)
+PY
     ok "Internal wifi -> wl0"
 }
 
@@ -258,9 +266,9 @@ setup_service() {
     local f="/etc/systemd/system/wifibox.service"
     cat > "$f" <<EOF
 [Unit]
-Description=wifi-box v2
-# Start as soon as basic.target is up — the LCD menu needs no network (attacks
-# use the external adapter). Waiting on network.target delayed the menu ~9s.
+Description=wifi-box v2 phone controller
+# The controller is headless and independent of the phone/browser. It starts
+# early; the access point units bring up wl0 and wifibox.local.
 After=basic.target
 
 [Service]
@@ -279,6 +287,42 @@ EOF
     systemctl daemon-reload
     systemctl enable wifibox.service >> "$LOG" 2>&1 || true
     ok "wifibox.service enabled (auto-start on boot)"
+}
+
+# Local discovery and a per-install login secret. Hotspot passwords are entered
+# separately with: sudo python3 -m controller.private --hotspot
+setup_phone_controller() {
+    install -d -m 700 /etc/wifibox
+    (cd "$PROJECT_DIR" && python3 -m controller.private) >> "$LOG" 2>&1
+    # Write hostapd/dnsmasq/static-IP config and enable the AP units. Use
+    # --no-start so SSH over the current home Wi-Fi survives until reboot;
+    # `sudo python3 -m network.access_point --apply` switches immediately.
+    (cd "$PROJECT_DIR" && python3 -m network.access_point --no-start) >> "$LOG" 2>&1 \
+        || warn "Access point configuration failed (see $LOG)"
+    install -d /etc/avahi/services
+    cat > /etc/avahi/services/wifibox.service <<'EOF'
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE service-group SYSTEM "avahi-service.dtd">
+<service-group>
+  <name>WiFi Box Controller</name>
+  <service><type>_http._tcp</type><port>8080</port></service>
+</service-group>
+EOF
+    # Avahi's advertised hostname can differ from the Pi's SSH hostname.
+    python3 - <<'PY'
+from pathlib import Path
+import re
+path = Path('/etc/avahi/avahi-daemon.conf')
+text = path.read_text()
+if re.search(r'^\s*host-name=', text, re.M):
+    text = re.sub(r'^\s*host-name=.*$', 'host-name=wifibox', text, flags=re.M)
+else:
+    text = text.replace('[server]', '[server]\nhost-name=wifibox', 1)
+path.write_text(text)
+PY
+    systemctl enable --now avahi-daemon >> "$LOG" 2>&1
+    systemctl restart avahi-daemon >> "$LOG" 2>&1
+    ok 'Phone controller ready: blank AP SSID, AP password in /etc/wifibox/controller.json; login password 246824'
 }
 
 # ---- [7b] usb wedge watchdog ------------------------------------------------
@@ -380,10 +424,9 @@ verify() {
         ["bully"]="command -v bully"
         ["hcxdumptool"]="command -v hcxdumptool"
         ["oneshot"]="test -x $PROJECT_DIR/tools/oneshot/oneshot"
-        ["lgpio"]="python3 -c 'import lgpio'"
-        ["spidev"]="python3 -c 'import spidev'"
+        ["hostapd"]="command -v hostapd"
+        ["dnsmasq"]="command -v dnsmasq"
         ["smbus2"]="python3 -c 'import smbus2'"
-        ["PIL"]="python3 -c 'from PIL import Image'"
         ["tailscale"]="command -v tailscale"
     )
     # project import
@@ -395,7 +438,7 @@ verify() {
         failc=$((failc+1))
     fi
 
-    for label in airodump-ng aireplay-ng aircrack-ng reaver bully hcxdumptool oneshot lgpio spidev smbus2 PIL tailscale; do
+    for label in airodump-ng aireplay-ng aircrack-ng reaver bully hcxdumptool oneshot hostapd dnsmasq smbus2 tailscale; do
         if eval "${checks[$label]}" 2>/dev/null; then
             ok "$label"
             pass=$((pass+1))
@@ -431,6 +474,7 @@ main() {
     setup_usb_watchdog
     setup_tailscale
     setup_project
+    setup_phone_controller
     verify
 
     echo

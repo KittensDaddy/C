@@ -486,7 +486,9 @@ def connect(ssid, psk, progress_cb=None, stop_flag=None, bssid=None):
     return _fail(err or last)
 
 
-def restore_network():
+def restore_network(preserve_management=False):
+    if preserve_management:
+        return True
     for cmd in (["systemctl", "restart", "NetworkManager"],
                 ["sudo", "systemctl", "restart", "NetworkManager"]):
         r = run(cmd, timeout=20)

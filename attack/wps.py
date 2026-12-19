@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""WPS method bake-off: reaver pixie → OneShot → vendor PINs → GETPSK.
+"""WPS bake-off: reaver pixie (per-AP) → GETPSK → OneShot (post-list pass).
+
+reaver/bully pixie runs per-AP in monitor mode (no mode switching). OneShot-C
+needs managed mode (wpa_supplicant) and the monitor->managed->monitor round
+trip hard-wedges the RTL8822BU, so the orchestrator batches it AFTER the list.
 
 Online 10M PIN brute-force is never used. Structured logs for tuning:
   grep -aE 'wps-method|wps-ap|wps-metric|run-metric' ~/C/wifibox.log
@@ -163,7 +167,12 @@ def _build_cmd(tool, mon, target, ignore_locks):
             cmd.append("-L")
         cmd.append(mon)
         return cmd
-    cmd = [tools.REAVER, "-i", mon, "-b", bssid, "-K", "-N", "-vv"]
+    # -S (small DH keys): Pi Zero 2 W is slow enough at full WPS DH modexp
+    # that the AP times out waiting for M2 and re-sends M1 (confirmed live —
+    # M1 retransmitted 3x then WSC NACK, code 0x04, despite clean beacon/
+    # assoc RX). Small keys cut that compute time and remove the AP-side
+    # timeout window.
+    cmd = [tools.REAVER, "-i", mon, "-b", bssid, "-K", "-N", "-S", "-vv"]
     if channel:
         cmd += ["-c", channel]
     if ignore_locks:
@@ -189,7 +198,8 @@ def _managed_name(mon, iface_name):
     want = iface_name or (str(mon)[:-3] if str(mon).endswith("mon") else mon)
     want = str(want or "").strip()
     ifaces = iface_mod.get_interfaces()
-    names = [n for n, _ in ifaces]
+    names = [n for n, drv in ifaces
+             if drv not in (config.INTERNAL_DRIVER, "unknown", "", None)]
     # Exact match first
     if want in names and not iface_mod.is_in_monitor(want):
         return want
@@ -202,19 +212,23 @@ def _managed_name(mon, iface_name):
         base = str(mon)[:-3]
         if base in names and not iface_mod.is_in_monitor(base):
             return base
-    # Prefer any non-internal USB wireless (never fall back to brcmfmac/wlan0)
-    for n, drv in ifaces:
-        if drv == config.INTERNAL_DRIVER:
-            continue
-        if not iface_mod.is_in_monitor(n):
-            return n
-    return want or mon
+    # A missing/renamed external radio must never fall back to the internal
+    # radio or an unrelated adapter, even when the caller passed wlan0.
+    return None
 
 
-def _to_managed(mon, iface_name):
-    iface_mod.disable_monitor(mon)
+def to_managed(mon, iface_name):
+    if not oneshot_wps.is_external(mon):
+        tools.log("wps: refused non-external monitor iface %s" % mon)
+        return None
+    if not iface_mod.disable_monitor(mon):
+        tools.log("wps: could not leave monitor mode on %s" % mon)
+        return None
     time.sleep(0.4)
     name = _managed_name(mon, iface_name)
+    if not name:
+        tools.log("wps: external managed iface missing after %s" % mon)
+        return None
     # ensure managed + up
     iface_mod.run(["ip", "link", "set", name, "up"])
     tools.log("wps: managed for oneshot -> %s (was mon=%s iface=%s)" % (
@@ -222,11 +236,40 @@ def _to_managed(mon, iface_name):
     return name
 
 
-def _to_monitor(iface_name):
+def to_monitor(iface_name):
     mon = iface_mod.enable_monitor(iface_name)
     if mon:
         config.Runtime.monitor_iface = mon
     return mon
+
+
+def oneshot_attempt(managed, target, req, emit, stop_flag, run_id=None):
+    """OneShot-C pixie on an already-managed interface (post-list pass).
+
+    OneShot needs wpa_supplicant = managed mode, and the monitor->managed->
+    monitor round trip is what hard-wedges the RTL8822BU, so it runs once in a
+    batch after the reaver pixie list instead of per-AP. The caller owns the
+    interface mode; this only runs the binary + logs. Returns
+    {ok, pin, psk, reason, essid, bssid}."""
+    run_id = run_id or wps_log.new_run_id()
+    bssid = target["bssid"]
+    essid = target.get("essid") or bssid
+    channel = target.get("channel")
+    signal = target.get("signal")
+    timeout = config.opt_int(req.timing, "WPS Timeout", 180)
+    oshot_t = min(oneshot_wps.ONESHOT_MAX_SEC, timeout)
+    o = oneshot_wps.run_pixie(managed, target, emit, stop_flag, timeout=oshot_t)
+    wps_log.method({
+        "run_id": run_id, "bssid": bssid, "essid": essid, "ch": channel,
+        "sig": signal, "method": "oneshot_pixie", "attempt": 1,
+        "result": ("psk" if o.get("psk") else (
+            "pin" if o.get("pin") is not None and o.get("ok") else "fail")),
+        "reason": o.get("reason"), "pin": o.get("pin"), "t": o.get("t"),
+        "won": 1 if o.get("ok") else 0,
+    })
+    return {"ok": bool(o.get("ok")), "pin": o.get("pin"),
+            "psk": o.get("psk"), "reason": o.get("reason"),
+            "essid": essid, "bssid": bssid}
 
 
 def _reaver_pixie(mon, target, req, emit, stop_flag):
@@ -403,7 +446,13 @@ def _reaver_pixie(mon, target, req, emit, stop_flag):
                     pin, bssid, PIN_HOLD_SEC))
                 hold_deadline = elapsed() + PIN_HOLD_SEC
                 continue
-            if HARD_LOCK_RE.search(line) and not ignore_locks:
+            if HARD_LOCK_RE.search(line):
+                # "Ignore Locks" (-L) tells the tool to keep sending pins
+                # past a lock instead of refusing outright, but there's no
+                # value in us continuing to burn the run's timeout against an
+                # AP that just told us it's locked — every extra pin is a
+                # wasted attempt and risks extending the vendor lockout.
+                # Move on to the next target either way.
                 fail_reason = "wps lock"
                 emit(AttackEvent(EventType.FAILED, essid=essid, bssid=bssid,
                                  detail="wps lock"))
@@ -487,46 +536,10 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
         if psk:
             psk_from = "reaver_pixie"
 
-    # OneShot runs in managed mode (wpa_supplicant) — a different radio path
-    # than reaver's monitor-mode beacon/assoc detection. If reaver never saw
-    # the AP's beacon ("no beacon") the target isn't reachable at all, so skip
-    # OneShot as well. Same for "no assoc" — the AP refused association.
-    skip_oneshot = r.get("reason") in ("no assoc", "no beacon")
-    # --- 2) OneShot pixie ---
-    if (not pin and not psk and not cancelled and not skip_oneshot
-            and not (stop_flag and stop_flag.is_set())):
-        methods_tried.append("oneshot_pixie")
-        managed = None
-        oshot_t = min(oneshot_wps.ONESHOT_MAX_SEC, timeout)
-        try:
-            managed = _to_managed(mon, iface_name or mon)
-            o = oneshot_wps.run_pixie(managed, target, emit, stop_flag,
-                                      timeout=oshot_t)
-        except Exception as e:  # noqa: BLE001
-            o = {"ok": False, "reason": str(e)[:20], "t": 0.0}
-        finally:
-            # oneshot leaks its wpa_supplicant (oneshot.c quit() is never
-            # called); make sure it's dead before re-entering monitor mode or
-            # the leftover process fights airmon-ng for the card and wedges it.
-            oneshot_wps.kill_leftover_wpas(managed)
-            new_mon = _to_monitor(iface_name or managed or mon)
-            if new_mon:
-                mon = new_mon
-        wps_log.method({
-            "run_id": run_id, "bssid": bssid, "essid": essid, "ch": channel,
-            "sig": signal, "method": "oneshot_pixie", "attempt": 1,
-            "result": ("psk" if o.get("psk") else (
-                "pin" if o.get("pin") is not None and o.get("ok") else "fail")),
-            "reason": o.get("reason"), "pin": o.get("pin"), "t": o.get("t"),
-            "won": 1 if o.get("ok") else 0,
-        })
-        if o.get("ok"):
-            winner = "oneshot_pixie"
-            pin = o.get("pin") if o.get("pin") is not None else pin
-            psk = o.get("psk") or psk
-            pin_from = "oneshot_pixie"
-            if psk:
-                psk_from = "oneshot_pixie"
+    # OneShot is NOT run here per-AP — it needs managed mode (wpa_supplicant)
+    # and the monitor->managed->monitor round trip hard-wedges the RTL8822BU.
+    # It runs once in a post-list batch (orchestrator._retry_pending_oneshot)
+    # so a wedge can't cut the reaver pixie list short.
 
     # --- GETPSK if we have PIN but no PSK ---
     if (pin is not None and psk is None and not cancelled
@@ -663,7 +676,7 @@ def _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
                     break
             if re.search(r"rate limiting", line, re.I):
                 continue
-            if HARD_LOCK_RE.search(line) and not ignore_locks:
+            if HARD_LOCK_RE.search(line):
                 fail_detail = "wps lock"
                 break
             if RECOVER_FAIL_RE.search(line):

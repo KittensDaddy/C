@@ -5,3 +5,5 @@ __pycache__/
 upload_state.json
 cracked.json.upload.tmp
 tools/oneshot/oneshot
+controller.json
+*.nmconnection

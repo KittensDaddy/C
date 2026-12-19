@@ -1,14 +1,20 @@
 # wifi-box v2 — Agent Context
 
-Pi: `sun@cybercat` / `sun@192.168.1.83` (DietPi/Bookworm), Waveshare 1.44" LCD HAT
-+ external USB WiFi (**RTL8822BU** / `rtw88_8822bu`). SSH password often `1120`.
+Pi: `sun@cybercat` / `sun@192.168.1.83` (DietPi/Bookworm), **no LCD HAT**
+(removed), external USB WiFi (**RTL8822BU** / `rtw88_8822bu`).
+Internal `wl0` now runs the Pi-hosted access point (`192.168.50.1`, blank
+NBSP SSID, AP password `11200011`); controller login password `246824` with
+username left blank. Once the AP is applied, SSH only works after joining the
+Pi's blank Wi-Fi SSID (unless Ethernet). SSH password often `1120`.
 Keep **main** and **ipcam** in sync when pushing.
 
 ## Current state
 
 Native attack engine (no wifite2): `airodump-ng`/`aireplay-ng` (WPA handshake) and
 `reaver`/`bully` + **OneShot** (WPS pixie) driven directly — structured logs, no
-stdout scraping of a wrapper. **Push → Pi `git pull` / reset → `sudo systemctl restart wifibox`.**
+stdout scraping of a wrapper. Headless controller: `main.py` → `controller.service`,
+web app at `http://wifibox.local:8080` / `192.168.50.1:8080`.
+**Push → Pi `git pull` / reset → `sudo systemctl restart wifibox`.**
 
 ## Workflow — test on the Pi BEFORE commit/push
 
@@ -67,17 +73,21 @@ grep -aE 'wps-method|wps-ap|wps-metric|run-metric|targets:|run-start' ~/C/wifibo
   card is actually gone (cooldown, short stepwise revive)
 - CommandPreview shows **before** any USB recover
 - Scan: iw capped → iwlist → nmcli; if fresh scan empty, reuse `last_scan`
-- IP-camera module (main → "Cameras"): stdlib only; Xiongmai-heavy Shopee cams;
-  unauth → vuln probes → brand default creds; JPEG on LCD
+- IP-camera module (web "Cams" tab): stdlib only; Xiongmai-heavy Shopee cams;
+  unauth → vuln probes → brand default creds
 
 ### To test after pull on Pi
 ```bash
 cd ~/C && git fetch origin && git reset --hard origin/main   # prefer reset if pull corrupts
 sudo systemctl restart wifibox
-systemctl status wifibox
-iwconfig                          # external USB should show (often wlan1)
+systemctl status wifibox wifibox-ap wifibox-dnsmasq wifibox-ap-ip
+iwconfig                          # wl0 = AP (Master/Managed AP), external USB (wlan1)
 tail -f ~/C/wifibox.log
 ```
+Controller: join blank NBSP SSID (password `11200011`), open
+`http://wifibox.local:8080` or `http://192.168.50.1:8080`, username blank,
+password `246824`. Apply AP live with `sudo python3 -m network.access_point --apply`
+(will drop home Wi-Fi SSH); installer uses `--no-start` and waits for reboot.
 
 ### Dependency notes
 - **Attack tools:** aircrack-ng, aireplay-ng, airodump-ng, reaver, bully, hcxdumptool
@@ -86,49 +96,30 @@ tail -f ~/C/wifibox.log
   binary `oneshot` (needs `build-essential`; built by `install.sh`). No pip.
 - **Tool versions (current via apt):** reaver 1.6.6 (t6x fork), pixiewps 1.4.2,
   bully 1.4 — no from-source builds needed.
-- **UI/HW:** python3, python3-pil, lgpio, spidev, smbus2 (INA219). No numpy.
+- **UI/HW:** python3, hostapd, dnsmasq, smbus2 (INA219, optional), avahi-daemon. No LCD/GPIO/PIL/spidev/lgpio.
 - Not installed on purpose: wifite2, hashcat, macchanger, dnsutils, pip/setuptools,
   DKMS RTL8192EU (in-tree `rtl8xxxu` / rtw88 handles monitor on 6.x).
 
 ### File map
 ```
-main.py              entry — splash → buttons → menu
-config.py            pins, presets (PIXIE Rush), HW defaults
+main.py              headless entry → controller.service
+controller/          web server, jobs (scan/auto/preview/run/cameras/crack), private creds, static app
+network/access_point hostapd + dnsmasq + static IP AP setup (blank SSID, 192.168.50.1)
+network/ssid.py      decode iw/supplicant SSID escapes
+attack/              native engine, scanner, WPS, WPA, PMKID, modprobe/watchdog, cameras, crack
+config.py            paths, presets, exclusions, INA219 constants
 cracked_store.py     cracked.json + upload_state + merge_by_bssid
-install.sh           fresh-Pi setup (+ pixiewps, oneshot path, USB watchdog)
-finalize.sh          cleanup for SD card imaging
-hardware/display     LCD wrapper (headless fallback)
-hardware/buttons     lgpio GPIO (chip fallback 4→0→1)
-hardware/battery     INA219
-ui/theme             6 themes, shadowed text, progress_bar, marquee
-ui/screens           splash, AttackStatus, ProgressView, CommandPreview
-ui/menus             menus; run_and_show = preview then attack
-attack/interface     sysfs IF list; monitor; ensure_external(recover=…)
-attack/scanner       iw→iwlist→nmcli; sort 2.4+WPS first
-attack/orchestrator  targets → WPS/WPA/PMKID; post-list GETPSK retry; run-metric
-attack/wps           reaver pixie → OneShot → GETPSK (no vendor PIN / no online BF)
-attack/oneshot_wps   OneShot-C subprocess (managed-mode pixie)
-attack/wps_log       wps-method / wps-ap helpers + run_id
-attack/usb_watchdog.sh  rtw88 wedge → USB reset (systemd service)
-attack/wpa           handshake + deauth
-attack/pmkid         hcxdumptool path
-attack/crack         manual on-box or upload
-attack/camera*       IP-cam discovery/creds/vulns
 camera_store.py      cameras.json
-network/connect      wpa primary; restore home on fail
-network/tailscale    status / up / ping
-network/upload       SCP to 100.124.251.39:/home/sun/handshake/
+hardware/battery.py  INA219 battery (optional)
+install.sh           fresh-Pi setup (hostapd/dnsmasq, headless service, OneShot build)
+docs/phone-controller.md  phone/AP/login/features guide
+tests/test_phone_controller.py  offline controller/AP/job/http regressions
 tools/oneshot/       vendored OneShot-C (source + Makefile + vulnwsc.txt)
-LCD_1in44.py / INA219.py
 ```
-
-### GPIO pin map (BCM)
-```
-KEY_UP=6  KEY_DOWN=19  KEY_LEFT=5  KEY_RIGHT=26  KEY_PRESS=13
-KEY1=21   KEY2=20      KEY3=16
-LCD_RST=27  LCD_DC=25  LCD_BL=24
-SPI: SCLK=11 MOSI=10 CS=8 (CE0)
-```
+### LCD HAT (removed)
+`ui/`, `hardware/display.py`, `buttons.py`, `gpio.py`, `LCD_1in44.py` and the
+old `network/controller_link.py` were removed. Do not reintroduce LCD/GPIO
+imports into the startup path.
 
 ### External USB (RTL8822BU) — why it "dies"
 Sustained monitor/reaver wedges firmware; dmesg often shows `leave idle/ips failed`,

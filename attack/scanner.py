@@ -11,6 +11,7 @@ import shutil
 
 import config
 from attack import interface as iface_mod
+from network.ssid import decode_ssid
 
 
 def _tool(name, *fallbacks):
@@ -97,7 +98,7 @@ def _parse_iw(stdout):
                 cur["signal"] = int(m.group(1))
             m = re.search(r'SSID:\s*(.*)', line)
             if m:
-                cur["essid"] = m.group(1).strip() or None
+                cur["essid"] = decode_ssid(m.group(1).strip()) or None
             m = re.search(r"DS Parameter set: channel (\d+)", line)
             if m:
                 cur["channel"] = m.group(1)
@@ -159,6 +160,16 @@ def _parse_iwlist(stdout):
 
 
 def scan(ifname, duration=None, progress_cb=None, stop_flag=None):
+    from attack.jobs import radio_lock
+    if not radio_lock.acquire(blocking=False):
+        raise RuntimeError('external radio is busy')
+    try:
+        return _scan(ifname, duration, progress_cb, stop_flag)
+    finally:
+        radio_lock.release()
+
+
+def _scan(ifname, duration=None, progress_cb=None, stop_flag=None):
     """Scan for networks. Returns list of net dicts.
 
     `duration` is a wall-clock budget (seconds). Each tool invocation is capped

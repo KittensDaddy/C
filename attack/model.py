@@ -40,6 +40,10 @@ class AttackRequest:
     attack_modes: List[Dict[str, Any]] = field(default_factory=list)
     timing: List[Dict[str, Any]] = field(default_factory=list)
     filters: List[Dict[str, Any]] = field(default_factory=list)
+    # Phone jobs carry their selected scan rows and settings together. An empty
+    # snapshot means no targets, never a request to fall back to a broad scan.
+    target_snapshot: Optional[tuple] = None
+    preserve_management: bool = False
 
 
 @dataclass(frozen=True)

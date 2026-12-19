@@ -10,7 +10,6 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 import config  # noqa: E402
-from ui import theme  # noqa: E402
 
 
 class Battery:
@@ -76,24 +75,3 @@ class Battery:
         self.percent = None
         self._last_vstr = "-.-V"
         return None, self._last_vstr
-
-    def color(self):
-        """Battery bar color based on percent: white/orange/red."""
-        if self.percent is None:
-            return theme.palette()["text"]
-        if self.percent >= config.BATTERY_HIGH:
-            return (255, 255, 255)     # white
-        if self.percent >= config.BATTERY_MID:
-            return (255, 160, 0)       # orange
-        return (255, 0, 0)             # red
-
-    def bar(self, draw, x, y, w, h):
-        """Draw battery bar + terminal on the canvas."""
-        from ui import theme as th
-        if self.percent is None:
-            th.progress_bar(draw, x, y, w, h, 0, color=(90, 90, 90))
-            return
-        th.progress_bar(draw, x, y, w, h, self.percent, color=self.color())
-
-
-battery = Battery()
