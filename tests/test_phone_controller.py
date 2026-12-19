@@ -626,6 +626,47 @@ class HttpTests(unittest.TestCase):
             self.assertEqual(self.request('/api/reboot', {})[0], 404)
         self.assertEqual(self.request('/api/syscheck')[0], 200)
 
+    def test_userspace_adapter_detection_and_scan_dispatch(self):
+        from attack import userspace
+        with patch.object(userspace, 'usb_present', return_value=True), \
+             patch.object(userspace, 'handoff_installed', return_value=True), \
+             patch('controller.jobs.interface._ls_interfaces', return_value=[('wl0', 'brcmfmac')]), \
+             patch.object(userspace, 'scan', return_value=[dict(TARGET)]) as uscan, \
+             patch.object(userspace, 'adapter', return_value=('wifit3', 'rtl8822bu')), \
+             patch('controller.jobs.scanner.scan') as kscan:
+            self.assertEqual(userspace.adapter(), ('wifit3', 'rtl8822bu'))
+            self.jobs.scan()
+            self.jobs.worker.join(2)
+            self.assertTrue(uscan.called)
+            self.assertFalse(kscan.called)
+        snap = self.jobs.snapshot()
+        self.assertEqual(snap['job']['status'], 'done')
+        self.assertEqual(len(snap['networks']), 1)
+
+    def test_userspace_wps_preview_and_run_dispatch(self):
+        from attack import userspace
+        self.jobs.networks = [deepcopy(TARGET)]
+        with patch.object(userspace, 'adapter', return_value=('wifit3', 'rtl8822bu')), \
+             patch.object(self.jobs, '_external', return_value=('wifit3', 'rtl8822bu')):
+            self.jobs.settings = dict(DEFAULTS)
+            pv = self.jobs.preview('pixie', [TARGET['bssid']])
+            self.assertEqual(pv['targets'][0]['bssid'], TARGET['bssid'])
+            with self.assertRaises(ValueError):
+                self.jobs.preview('wpa', [TARGET['bssid']])
+            fake_result = AttackResult(ok=True, cracked=[{
+                'essid': TARGET['essid'], 'bssid': TARGET['bssid'],
+                'pin': '12345670', 'psk': 'psk-fixture'}], monitor_iface='wifit3')
+            with patch('controller.jobs.orchestrator._resolve_targets',
+                       return_value=[dict(essid=TARGET['essid'], bssid=TARGET['bssid'],
+                                          channel='6', signal=-45, wps=True)]), \
+                 patch.object(userspace, 'run', return_value=fake_result) as urun:
+                self.jobs.run(pv['preview_id'])
+                self.jobs.worker.join(2)
+                self.assertTrue(urun.called)
+        snap = self.jobs.snapshot()
+        self.assertEqual(snap['job']['status'], 'done')
+        self.assertEqual(snap['job']['result']['cracked'][0]['psk'], 'psk-fixture')
+
     def test_downloads_reject_traversal_symlinks_and_nonfiles(self):
         self.login()
         (Path(self.tmp) / 'capture.cap').write_bytes(b'capture-fixture')

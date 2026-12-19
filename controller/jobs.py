@@ -16,7 +16,7 @@ from types import MappingProxyType
 import config
 from attack import camera as camera_mod
 from attack import crack as crack_mod
-from attack import interface, orchestrator, scanner
+from attack import interface, orchestrator, scanner, userspace
 from attack.model import AttackRequest
 from cracked_store import load_cracked, load_settings, save_settings
 
@@ -125,6 +125,11 @@ class JobController:
         except Exception:
             battery_info = dict(available=False, percent=None)
         adapter = interface.pick_external(interface._ls_interfaces())
+        if adapter is None:
+            try:
+                adapter = userspace.adapter()
+            except Exception:
+                adapter = None
         with self.lock:
             previous = self.device.get('adapter')
             self.device = dict(adapter=adapter, battery=battery_info)
@@ -183,9 +188,15 @@ class JobController:
     def _external(self):
         # Never use the internal radio as a fallback and never auto-recover USB.
         adapter = interface.pick_external(interface._ls_interfaces())
-        if not adapter:
-            raise ValueError('External USB Wi-Fi adapter missing; replug it or reboot the box')
-        return adapter
+        if adapter:
+            return adapter
+        try:
+            adapter = userspace.adapter()
+        except Exception:
+            adapter = None
+        if adapter:
+            return adapter
+        raise ValueError('External USB Wi-Fi adapter missing; replug it or reboot the box')
 
     def _submit(self, kind, operation):
         with self.lock:
@@ -321,8 +332,14 @@ class JobController:
             settings = deepcopy(self.settings)
 
             def operation(stop):
-                nets = scanner.scan(adapter, duration=settings['scan_seconds'], stop_flag=stop,
-                                    progress_cb=lambda rows: self.event(dict(type='scan', targets=len(rows))))
+                progress = lambda rows: self.event(dict(type='scan', targets=len(rows)))
+                if adapter[0] == userspace.ENGINE_IFACE:
+                    nets = userspace.scan(duration=settings['scan_seconds'],
+                                          band=settings['band'], stop_flag=stop,
+                                          progress_cb=progress)
+                else:
+                    nets = scanner.scan(adapter, duration=settings['scan_seconds'], stop_flag=stop,
+                                        progress_cb=progress)
                 with self.lock:
                     self.networks = self._filter_rows(nets, settings)
                 return dict(ok=True, count=len(nets))
@@ -338,6 +355,8 @@ class JobController:
             if self.busy():
                 raise Busy(self._busy_message())
             adapter = self._external()
+            if adapter[0] == userspace.ENGINE_IFACE and mode not in ('pixie', 'wps'):
+                raise ValueError('The RTL8822BU userspace engine supports WPS Pixie only; remove handoff rules and replug for kernel modes')
             settings = deepcopy(self.settings)
             wanted = set(b.upper() for b in bssids)
             rows = [deepcopy(n) for n in self.networks if config._norm_bssid(n['bssid']) in wanted]
@@ -367,12 +386,20 @@ class JobController:
             if self.busy():
                 raise Busy(self._busy_message())
             adapter = self._external()
+            if adapter[0] == userspace.ENGINE_IFACE and mode not in ('pixie', 'wps'):
+                raise ValueError('The RTL8822BU userspace engine supports WPS Pixie only; remove handoff rules and replug for kernel modes')
             settings = deepcopy(self.settings)
 
             def operation(stop):
                 self.event(dict(type='phase', phase='SCAN', detail='Scanning for targets'))
-                nets = scanner.scan(adapter, duration=settings['scan_seconds'], stop_flag=stop,
-                                    progress_cb=lambda rows: self.event(dict(type='scan', targets=len(rows))))
+                progress = lambda rows: self.event(dict(type='scan', targets=len(rows)))
+                if adapter[0] == userspace.ENGINE_IFACE:
+                    nets = userspace.scan(duration=settings['scan_seconds'],
+                                          band=settings['band'], stop_flag=stop,
+                                          progress_cb=progress)
+                else:
+                    nets = scanner.scan(adapter, duration=settings['scan_seconds'], stop_flag=stop,
+                                        progress_cb=progress)
                 rows = self._filter_rows(nets, settings)
                 with self.lock:
                     self.networks = rows
@@ -395,9 +422,13 @@ class JobController:
                     return dict(ok=False, error='No eligible targets remain after filters and exclusions')
                 self.event(dict(type='message', text='Attacking %d target(s)' % len(targets)))
                 skip = self.skip_flag
-                result = orchestrator.run(adapter[0], request=req,
-                                           status_cb=self.event, stop_flag=stop,
-                                           skip_flag=skip)
+                if adapter[0] == userspace.ENGINE_IFACE:
+                    result = userspace.run(req, targets, status_cb=self.event,
+                                           stop_flag=stop, skip_flag=skip)
+                else:
+                    result = orchestrator.run(adapter[0], request=req,
+                                               status_cb=self.event, stop_flag=stop,
+                                               skip_flag=skip)
                 return asdict(result)
             return self._submit(mode, operation)
 
@@ -416,9 +447,22 @@ class JobController:
             self.previews.pop(preview_id)
             def operation(stop):
                 skip = self.skip_flag
-                result = orchestrator.run(req.interface, request=req,
-                                           status_cb=self.event, stop_flag=stop,
-                                           skip_flag=skip)
+                if req.interface == userspace.ENGINE_IFACE:
+                    try:
+                        targets = orchestrator._resolve_targets(
+                            req.interface, req, req.preset, None, None)
+                    except ValueError:
+                        targets = []
+                    if not targets:
+                        return asdict(AttackResult(
+                            ok=False, error='No selected targets remain after filters and exclusions',
+                            monitor_iface=userspace.ENGINE_IFACE))
+                    result = userspace.run(req, targets, status_cb=self.event,
+                                           stop_flag=stop, skip_flag=skip)
+                else:
+                    result = orchestrator.run(req.interface, request=req,
+                                               status_cb=self.event, stop_flag=stop,
+                                               skip_flag=skip)
                 return asdict(result)
             return self._submit(req.preset['name'], operation)
 

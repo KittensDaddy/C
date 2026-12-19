@@ -251,9 +251,14 @@ def plan_lines(req, n_targets):
     line reflects only the attacks that will actually run."""
     band = {"2": "2.4GHz", "5": "5GHz", "both": "2.4+5GHz"}[req.bands]
     lines = ["iface: %s" % req.interface, "band: %s" % band]
+    if req.interface == 'wifit3':
+        lines[0] = "engine: wifit3 userspace (RTL8822BU)"
     if "wps" in req.attacks:
         pf = req.preset or {}
-        if pf.get("oneshot_only"):
+        if req.interface == 'wifit3':
+            lines.append("WPS pixie wifit3 %ss (offline PIN, verify online)" %
+                         config.opt_int(req.timing, "WPS Timeout", 180))
+        elif pf.get("oneshot_only"):
             lines.append("WPS OneShot %ss" %
                          config.opt_int(req.timing, "WPS Timeout", 180))
         else:
