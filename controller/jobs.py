@@ -125,7 +125,23 @@ class JobController:
             battery_info = dict(available=False, percent=None)
         adapter = interface.pick_external(interface._ls_interfaces())
         with self.lock:
+            previous = self.device.get('adapter')
             self.device = dict(adapter=adapter, battery=battery_info)
+            if previous != adapter:
+                try:
+                    from attack.tools import log
+                    log('device adapter: %s' % (
+                        ' / '.join(adapter) if adapter else 'unavailable'))
+                except Exception:
+                    pass
+        return adapter
+
+    def refresh_adapter(self):
+        """Re-detect the external USB Wi-Fi adapter immediately for the UI."""
+        self.refresh_device()
+        with self.lock:
+            device = deepcopy(self.device)
+        return dict(ok=bool(device.get('adapter')), device=device)
 
     def get_settings(self):
         with self.lock:
@@ -532,9 +548,13 @@ def syscheck(device=None):
     except Exception:
         tools = {}
     try:
-        interfaces = [dict(name=n, driver=d) for n, d in interface.get_interfaces()]
+        pairs = interface.get_interfaces()
+        interfaces = [dict(name=n, driver=d) for n, d in pairs]
+        adapter = interface.pick_external(pairs)
+        adapter = list(adapter) if adapter else None
     except Exception:
         interfaces = []
+        adapter = None
     try:
         ts = tailscale.status()
     except Exception:
@@ -549,5 +569,5 @@ def syscheck(device=None):
         tools=tools,
         tailscale=ts,
         battery=(device or {}).get('battery'),
-        adapter=(device or {}).get('adapter'),
+        adapter=adapter,
     )

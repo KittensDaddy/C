@@ -72,7 +72,9 @@ async function api(path, body) {
   return data;
 }
 function action(fn) { return async event => { event?.preventDefault(); message(''); try { await fn(event); } catch(error) { message(error.message || 'Connection lost. Reconnect to the Pi Wi-Fi and retry.'); } }; }
+let currentTab = 'networks', lastSyscheckAt = 0;
 function tab(id) {
+  currentTab = id;
   document.querySelectorAll('[data-page]').forEach(p => p.hidden = p.id !== id);
   document.querySelectorAll('[data-tab]').forEach(b => { if(b.dataset.tab === id) b.setAttribute('aria-current','page'); else b.removeAttribute('aria-current'); });
   if(id === 'results') action(loadResults)();
@@ -188,7 +190,7 @@ function renderState(value) {
   $('stop').disabled=job.status==='stopping'; $('stop').textContent=job.status==='stopping' ? 'Stopping…' : 'Stop';
   const device=state.device || {}, battery=device.battery;
   const adapterRow=element('p',undefined,'device-row'), batteryRow=element('p',undefined,'device-row');
-  adapterRow.append(element('span','Adapter'),element('span',device.adapter ? device.adapter.join(' / ') : 'Unavailable'));
+  adapterRow.append(element('span','Adapter'),element('span',device.adapter ? device.adapter.join(' / ') : 'Unavailable — replug adapter or reboot Pi'));
   batteryRow.append(element('span','Battery'),element('span',battery?.available ? `${Math.round(battery.percent || 0)}% · ${battery.voltage}${battery.charging ? ' · Charging' : ''}` : 'Sensor unavailable'));
   $('device').replaceChildren(element('h3','Device'),adapterRow,batteryRow);
   renderModeSummary();
@@ -254,7 +256,7 @@ async function loadCameras() {
 }
 $('scan-cameras').onclick=action(async()=>{ await api('cameras/scan',{}); message('Camera scan started — see the Run tab.'); });
 async function loadSyscheck() {
-  const data=await api('syscheck'); const root=$('syscheck'); root.replaceChildren();
+  const data=await api('syscheck'); const root=$('syscheck'); root.replaceChildren(); lastSyscheckAt=Date.now();
   const add=(label,value)=>{ const row=element('p',undefined,'device-row'); row.append(element('span',label),element('span',String(value))); root.append(row); };
   add('Hostname',data.hostname); add('AP address',data.ap_address); add('AP SSID',data.ap_ssid);
   add('Login configured',data.login_configured ? 'yes' : 'no');
@@ -267,6 +269,16 @@ async function loadSyscheck() {
   root.append(element('pre',tools.join('\n')));
 }
 $('refresh-syscheck').onclick=action(loadSyscheck);
+$('refresh-adapter').onclick=action(async()=>{
+  const button=$('refresh-adapter'); button.disabled=true; button.textContent='Refreshing…';
+  try {
+    const data=await api('adapter/refresh',{});
+    if(state){ state.device=data.device; renderState(state); }
+    message(data.ok ? `Adapter refreshed: ${data.device.adapter.join(' / ')}` : 'Adapter still unavailable — replug it or reboot the Pi.');
+    if(currentTab==='system') await loadSyscheck();
+  } finally { button.disabled=false; button.textContent='Refresh adapter'; }
+});
+setInterval(()=>{ if(currentTab==='system' && !document.hidden && csrf && Date.now()-lastSyscheckAt>5000) loadSyscheck().catch(()=>{}); }, 5000);
 setInterval(()=>{
   if(!state) return;
   const job=state.job, busy=activeJob(), p=job.progress || {};

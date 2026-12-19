@@ -215,6 +215,15 @@ class JobTests(unittest.TestCase):
         preview = self.jobs.preview('wps', [TARGET['bssid'], '02:00:00:00:00:02'])
         self.assertEqual([t['bssid'] for t in preview['targets']], [TARGET['bssid']])
 
+    def test_refresh_adapter_updates_device_immediately(self):
+        self.jobs.refresh_adapter()
+        self.assertEqual(self.jobs.device['adapter'], ('wlan1', 'rtw88_8822bu'))
+        with patch('controller.jobs.interface._ls_interfaces', return_value=[('wl0', 'brcmfmac')]):
+            result = self.jobs.refresh_adapter()
+        self.assertFalse(result['ok'])
+        self.assertIsNone(result['device']['adapter'])
+        self.assertIsNone(self.jobs.snapshot()['device']['adapter'])
+
     def test_preview_retains_settings_and_targets(self):
         preview = self.preview()
         self.jobs.update_settings(dict(DEFAULTS, wps_seconds=120))
@@ -566,7 +575,7 @@ class HttpTests(unittest.TestCase):
                      'cameras', 'syscheck'):
             self.assertEqual(self.request('/api/' + path)[0], 401)
         for path in ('scan', 'auto', 'run', 'stop', 'skip', 'settings', 'crack',
-                     'cameras/scan', 'cameras/attack'):
+                     'cameras/scan', 'cameras/attack', 'adapter/refresh'):
             self.assertEqual(self.request('/api/' + path, {})[0], 401)
 
     def test_csrf_origin_and_rebinding_are_rejected(self):
@@ -587,6 +596,9 @@ class HttpTests(unittest.TestCase):
             skip.assert_called_once_with('job1')
         with patch.object(self.jobs, 'cameras_scan', return_value='job2'):
             self.assertEqual(self.request('/api/cameras/scan', {})[0], 202)
+        with patch.object(self.jobs, 'refresh_adapter',
+                          return_value={'ok': True, 'device': {'adapter': ['wlan0', 'mt76x2u']}}):
+            self.assertEqual(self.request('/api/adapter/refresh', {})[0], 200)
         self.assertEqual(self.request('/api/syscheck')[0], 200)
 
     def test_downloads_reject_traversal_symlinks_and_nonfiles(self):
