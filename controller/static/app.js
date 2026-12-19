@@ -1,7 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let csrf = '', state = null, settings = null, stream = null, previewId = null;
-let phaseDeadline = 0, lastSnapshotAt = 0;
+let phaseDeadline = 0, lastSnapshotAt = 0, elapsedBase = 0, elapsedBaseAt = 0, phaseKey = '';
 const selected = new Set();
 let activityVersion = '';
 const phases = {
@@ -37,8 +37,19 @@ function activityText(entry) {
   }
   return entry.type !== 'attack' && name ? `${text} · ${name}` : text;
 }
+function isActiveStatus(job){ return !!job && ['running','stopping'].includes(job.status); }
+function jobElapsed(job){
+  if(!job) return 0;
+  if(!isActiveStatus(job)) return Math.max(0, Number(job.elapsed)||0);
+  return Math.max(0, Number(elapsedBase)||0) + Math.max(0, Math.floor((Date.now()-elapsedBaseAt)/1000));
+}
+function phaseLeft(p){
+  if(!p || p.countdown == null) return null;
+  if(!state || !isActiveStatus(state.job) || !phaseDeadline) return Number(p.countdown);
+  return Math.max(0, Math.ceil((phaseDeadline-Date.now())/1000));
+}
 function renderActivity(job) {
-  $('job-elapsed').textContent=`${duration(job.elapsed)} elapsed`;
+  $('job-elapsed').textContent=`${duration(jobElapsed(job))} elapsed`;
   const entries=job.activity || [], version=`${job.id}:${entries.length}:${entries.at(-1)?.id}`;
   $('activity-count').textContent=`${entries.length} events${entries.length === 100 ? ' · latest 100' : ''}`;
   if(version === activityVersion) return;
@@ -127,6 +138,25 @@ function renderState(value) {
   lastSnapshotAt=Date.now();
   if(changed || wasActive!==activeJob()) { if(changed) invalidatePreview(); renderNetworks(); }
   const job=state.job, p=job.progress || {}, busy=activeJob();
+  const prevJob=previous?.job;
+  if(!busy){
+    phaseDeadline=0; phaseKey='';
+    elapsedBase=Math.max(0, Number(job.elapsed)||0); elapsedBaseAt=Date.now();
+  }else{
+    const serverElapsed=Math.max(0, Number(job.elapsed)||0);
+    const sameJob=!!prevJob && prevJob.id===job.id && isActiveStatus(prevJob);
+    const shown=sameJob ? jobElapsed(job) : serverElapsed;
+    if(!sameJob || serverElapsed > shown || serverElapsed < shown-2){
+      elapsedBase=serverElapsed; elapsedBaseAt=Date.now();
+    }
+    if(p.countdown != null){
+      const candidate=Date.now()+Number(p.countdown)*1000;
+      const key=`${job.id}:${p.essid||''}:${p.bssid||''}:${p.current||''}:${p.phase||''}:${p.cd_max||''}`;
+      if(!phaseDeadline || key!==phaseKey || Math.abs(candidate-phaseDeadline)>1500){
+        phaseDeadline=candidate; phaseKey=key;
+      }
+    }else{ phaseDeadline=0; phaseKey=''; }
+  }
   $('run-setup').hidden=busy;
   $('start').disabled=busy; $('mode').disabled=busy;
   $('job-title').textContent=job.kind ? (modeTitles[job.kind] || job.kind) : 'No active job';
@@ -144,11 +174,11 @@ function renderState(value) {
   if(p.clients != null) facts.push(`${p.clients} clients`);
   $('job-facts').replaceChildren(...facts.map(text=>element('span',text)));
   const gauge=$('phase-progress');
-  gauge.hidden=!(busy && p.countdown != null && p.cd_max > 0);
-  if(!gauge.hidden) { gauge.max=p.cd_max; gauge.value=Math.max(0,p.cd_max-p.countdown); }
+  const left=busy ? phaseLeft(p) : null;
+  gauge.hidden=!(busy && left != null && p.cd_max > 0);
+  if(!gauge.hidden) { gauge.max=p.cd_max; gauge.value=Math.max(0,p.cd_max-left); }
   renderActivity(job);
-  phaseDeadline=(busy && p.countdown != null) ? Date.now()+Number(p.countdown)*1000 : 0;
-  $('countdown').textContent=busy && p.countdown != null ? p.countdown : '—';
+  $('countdown').textContent=busy && left != null ? left : '—';
   $('counters').textContent=Object.entries(job.counters || {}).map(([k,v]) => `${countersLabels[k] || k}: ${v}`).join(' · ');
   $('job-error').textContent=job.error || '';
   const attackKinds=['pixie','wps','pmkid','wpa'];
@@ -240,13 +270,10 @@ $('refresh-syscheck').onclick=action(loadSyscheck);
 setInterval(()=>{
   if(!state) return;
   const job=state.job, busy=activeJob(), p=job.progress || {};
+  $('job-elapsed').textContent=`${duration(jobElapsed(job))} elapsed`;
   if(busy){
-    if(job.started){
-      const sec=Math.max(0, Math.floor(Date.now()/1000 - job.started));
-      $('job-elapsed').textContent=`${duration(sec)} elapsed`;
-    }
-    if(phaseDeadline && p.countdown != null){
-      const left=Math.max(0, Math.ceil((phaseDeadline-Date.now())/1000));
+    const left=phaseLeft(p);
+    if(left != null){
       $('countdown').textContent=String(left);
       const gauge=$('phase-progress');
       if(!gauge.hidden && p.cd_max > 0) gauge.value=Math.max(0, Math.min(p.cd_max, p.cd_max-left));
