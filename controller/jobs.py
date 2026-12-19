@@ -7,6 +7,7 @@ import re
 import secrets
 import socket
 import stat
+import subprocess
 import threading
 import time
 import traceback
@@ -142,6 +143,26 @@ class JobController:
         with self.lock:
             device = deepcopy(self.device)
         return dict(ok=bool(device.get('adapter')), device=device)
+
+    def request_reboot(self, delay=1.5):
+        """Schedule a Pi reboot after the HTTP response has been flushed."""
+        from attack.tools import log
+        self.stop_flag.set()
+
+        def run_reboot():
+            try:
+                log('reboot requested from controller')
+                subprocess.Popen(['systemctl', 'reboot'],
+                                 stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+            except Exception as exc:
+                log('reboot failed: %s' % type(exc).__name__)
+
+        timer = threading.Timer(delay, run_reboot)
+        timer.daemon = True
+        timer.start()
+        return dict(ok=True, scheduled=True, delay=delay)
 
     def get_settings(self):
         with self.lock:

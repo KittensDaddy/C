@@ -7,7 +7,7 @@
   <meta name="color-scheme" content="dark">
   <title>WiFi Box · Controller</title>
   <link rel="stylesheet" href="/style.css">
-  <script src="/app.js?v=5" defer></script>
+  <script src="/app.js?v=6" defer></script>
 </head>
 <body>
   <header><h1>wifi-box<span class="signal" aria-hidden="true">&gt;_</span></h1><span id="connection" role="status">Connecting</span></header>
@@ -58,7 +58,7 @@
         <h3>Saved cameras</h3><div id="saved-cameras" class="stack"></div>
       </section>
       <section id="system" data-page hidden>
-        <div class="heading"><h2>System</h2><button id="refresh-syscheck" class="quiet">Refresh</button></div>
+        <div class="heading"><h2>System</h2><div class="heading-actions"><button id="refresh-syscheck" class="quiet">Refresh</button><button id="reboot-pi" class="danger">Reboot</button></div></div>
         <div id="syscheck" class="panel"></div>
       </section>
       <section id="settings" data-page hidden>

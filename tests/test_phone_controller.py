@@ -224,6 +224,26 @@ class JobTests(unittest.TestCase):
         self.assertIsNone(result['device']['adapter'])
         self.assertIsNone(self.jobs.snapshot()['device']['adapter'])
 
+    def test_request_reboot_schedules_systemctl(self):
+        timers = []
+        class FakeTimer:
+            def __init__(self, delay, callback):
+                self.delay = delay
+                self.callback = callback
+                self.daemon = False
+                timers.append(self)
+            def start(self):
+                self.callback()
+        with patch('controller.jobs.threading.Timer', FakeTimer), \
+             patch('controller.jobs.subprocess.Popen') as popen:
+            result = self.jobs.request_reboot()
+        self.assertTrue(result['ok'])
+        self.assertTrue(self.jobs.stop_flag.is_set())
+        self.assertEqual(len(timers), 1)
+        self.assertEqual(timers[0].delay, 1.5)
+        self.assertTrue(timers[0].daemon)
+        self.assertEqual(popen.call_args.args[0], ['systemctl', 'reboot'])
+
     def test_preview_retains_settings_and_targets(self):
         preview = self.preview()
         self.jobs.update_settings(dict(DEFAULTS, wps_seconds=120))
@@ -575,7 +595,7 @@ class HttpTests(unittest.TestCase):
                      'cameras', 'syscheck'):
             self.assertEqual(self.request('/api/' + path)[0], 401)
         for path in ('scan', 'auto', 'run', 'stop', 'skip', 'settings', 'crack',
-                     'cameras/scan', 'cameras/attack', 'adapter/refresh'):
+                     'cameras/scan', 'cameras/attack', 'adapter/refresh', 'reboot'):
             self.assertEqual(self.request('/api/' + path, {})[0], 401)
 
     def test_csrf_origin_and_rebinding_are_rejected(self):
@@ -599,6 +619,11 @@ class HttpTests(unittest.TestCase):
         with patch.object(self.jobs, 'refresh_adapter',
                           return_value={'ok': True, 'device': {'adapter': ['wlan0', 'mt76x2u']}}):
             self.assertEqual(self.request('/api/adapter/refresh', {})[0], 200)
+        with patch.object(self.jobs, 'request_reboot',
+                          return_value={'ok': True, 'scheduled': True}) as reboot:
+            self.assertEqual(self.request('/api/reboot', {'confirm': True})[0], 202)
+            reboot.assert_called_once_with()
+            self.assertEqual(self.request('/api/reboot', {})[0], 404)
         self.assertEqual(self.request('/api/syscheck')[0], 200)
 
     def test_downloads_reject_traversal_symlinks_and_nonfiles(self):
@@ -643,6 +668,25 @@ class HttpTests(unittest.TestCase):
         for record in self.server.sessions.values():
             record['expires'] = 0
         self.assertEqual(self.request('/api/state')[0], 401)
+
+
+class BatteryTests(unittest.TestCase):
+    def test_waveshare_ina219_register_decoding(self):
+        from hardware import battery as battery_mod
+        class FakeBus:
+            def __init__(self, values):
+                self.values = values
+            def read_word_data(self, address, register):
+                self.assert_addr = address
+                # smbus2 returns little-endian bytes from big-endian register.
+                value = self.values[register]
+                return ((value & 0xff) << 8) | ((value >> 8) & 0xff)
+        # 0x201a raw (after byteswap) => (0x201a >> 3) * 4 mV = 4.108 V
+        # 0xfffd raw (after byteswap) => -3 * 0.1 mA = -0.3 mA (discharging)
+        sensor = battery_mod.SMBusINA219(FakeBus({0x01: 0xfffd, 0x02: 0x201a}), 0x43)
+        self.assertAlmostEqual(sensor.getBusVoltage_V(), 4.108, places=3)
+        self.assertAlmostEqual(sensor.getCurrent_mA(), -0.3, places=3)
+        self.assertIn('battery', battery_mod.__dict__)
 
 
 if __name__ == '__main__':

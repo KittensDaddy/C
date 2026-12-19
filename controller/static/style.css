@@ -171,3 +171,6 @@ h3 { color: var(--action); }
 .row-actions button { flex: 1; min-width: 0; padding: 8px 6px; font-size: 12px; }
 nav button { font-size: 11px; padding-inline: 2px; }
 #mode-summary { margin-top: -4px; }
+
+.heading-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.heading-actions button { width: auto; margin: 0; min-height: 40px; font-size: 14px; padding: 8px 12px; }

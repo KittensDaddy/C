@@ -269,6 +269,11 @@ async function loadSyscheck() {
   root.append(element('pre',tools.join('\n')));
 }
 $('refresh-syscheck').onclick=action(loadSyscheck);
+$('reboot-pi').onclick=action(async()=>{
+  if(!window.confirm('Reboot the Pi now? Wi-Fi and the controller will disconnect for about 30 seconds. Any running job will be stopped.')) return;
+  await api('reboot',{confirm:true});
+  message('Reboot scheduled — the Pi will restart in a few seconds. Reconnect to Wi-Fi and reopen this page after about 30 seconds.');
+});
 $('refresh-adapter').onclick=action(async()=>{
   const button=$('refresh-adapter'); button.disabled=true; button.textContent='Refreshing…';
   try {

@@ -235,6 +235,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, jobs.skip(body['job_id']))
             if path == '/api/adapter/refresh' and not body:
                 return self.reply(200, jobs.refresh_adapter())
+            if path == '/api/reboot' and body == {'confirm': True}:
+                return self.reply(202, jobs.request_reboot())
             if path == '/api/settings':
                 return self.reply(200, jobs.update_settings(body))
             if path == '/api/cameras/scan' and not body:
