@@ -1,6 +1,7 @@
 'use strict';
 const $ = id => document.getElementById(id);
 let csrf = '', state = null, settings = null, stream = null, previewId = null;
+let phaseDeadline = 0, lastSnapshotAt = 0;
 const selected = new Set();
 let activityVersion = '';
 const phases = {
@@ -123,6 +124,7 @@ function renderModeSummary() {
 }
 function renderState(value) {
   const previous=state, changed=JSON.stringify(previous?.networks)!==JSON.stringify(value.networks), wasActive=activeJob(); state=value;
+  lastSnapshotAt=Date.now();
   if(changed || wasActive!==activeJob()) { if(changed) invalidatePreview(); renderNetworks(); }
   const job=state.job, p=job.progress || {}, busy=activeJob();
   $('run-setup').hidden=busy;
@@ -145,6 +147,7 @@ function renderState(value) {
   gauge.hidden=!(busy && p.countdown != null && p.cd_max > 0);
   if(!gauge.hidden) { gauge.max=p.cd_max; gauge.value=Math.max(0,p.cd_max-p.countdown); }
   renderActivity(job);
+  phaseDeadline=(busy && p.countdown != null) ? Date.now()+Number(p.countdown)*1000 : 0;
   $('countdown').textContent=busy && p.countdown != null ? p.countdown : '—';
   $('counters').textContent=Object.entries(job.counters || {}).map(([k,v]) => `${countersLabels[k] || k}: ${v}`).join(' · ');
   $('job-error').textContent=job.error || '';
@@ -234,5 +237,22 @@ async function loadSyscheck() {
   root.append(element('pre',tools.join('\n')));
 }
 $('refresh-syscheck').onclick=action(loadSyscheck);
+setInterval(()=>{
+  if(!state) return;
+  const job=state.job, busy=activeJob(), p=job.progress || {};
+  if(busy){
+    if(job.started){
+      const sec=Math.max(0, Math.floor(Date.now()/1000 - job.started));
+      $('job-elapsed').textContent=`${duration(sec)} elapsed`;
+    }
+    if(phaseDeadline && p.countdown != null){
+      const left=Math.max(0, Math.ceil((phaseDeadline-Date.now())/1000));
+      $('countdown').textContent=String(left);
+      const gauge=$('phase-progress');
+      if(!gauge.hidden && p.cd_max > 0) gauge.value=Math.max(0, Math.min(p.cd_max, p.cd_max-left));
+    }
+    if(lastSnapshotAt && Date.now()-lastSnapshotAt > 3500) $('connection').textContent='Connection slow — still running on Pi';
+  }
+}, 250);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden && csrf) action(async()=>{ renderState(await api('state')); subscribe(); })(); });
 action(async()=>{ const session=await api('session'); csrf=session.csrf; await connected(); })();

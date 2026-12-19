@@ -439,6 +439,7 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                                      detail="no m3"))
                     break
 
+            detail = None
             if not saw_beacon:
                 phase, left, mx = ("BEACON",
                                    max(0, int(beacon_soft - now)), beacon_soft)
@@ -446,9 +447,10 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                 phase, left, mx = ("ASSOC",
                                    max(0, int(assoc_soft - now)), assoc_soft)
             elif hold_deadline is not None:
-                phase, left, mx = ("PIXIE",
+                phase, left, mx = ("GETPSK",
                                    max(0, int(hold_deadline - now)),
                                    PIN_HOLD_SEC)
+                detail = "PIN %s found — waiting for WPA PSK" % pin
             else:
                 phase, left, mx = ("PIXIE",
                                    max(0, int(timeout - now)), timeout)
@@ -457,7 +459,7 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
             if not ready:
                 emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
                                  phase=phase, countdown=left, cd_max=mx,
-                                 signal=signal))
+                                 signal=signal, detail=detail))
                 continue
             line = proc.stdout.readline()
             if not line:
@@ -520,6 +522,10 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                 tools.log("wps: PIXIE PIN %s %s — hold %ss for PSK" % (
                     pin, bssid, PIN_HOLD_SEC))
                 hold_deadline = elapsed() + PIN_HOLD_SEC
+                emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
+                                 phase="GETPSK", countdown=PIN_HOLD_SEC,
+                                 cd_max=PIN_HOLD_SEC, signal=signal,
+                                 detail="PIN %s found — waiting for WPA PSK" % pin))
                 continue
             if HARD_LOCK_RE.search(line):
                 # "Ignore Locks" (-L) tells the tool to keep sending pins
@@ -534,7 +540,7 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                 break
             emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
                              phase=phase, countdown=left, cd_max=mx,
-                             signal=signal))
+                             signal=signal, detail=detail))
     finally:
         _stop_proc(proc)
 
@@ -555,7 +561,8 @@ def _do_getpsk(mon, target, pin, emit, stop_flag, tool, timeout, run_id,
     t0 = time.time()
     emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
                      phase="GETPSK", countdown=timeout, cd_max=timeout,
-                     signal=target.get("signal")))
+                     signal=target.get("signal"),
+                     detail="Pin %s — requesting WPA PSK" % pin))
     psk = _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
                        tool=tool, ignore_locks=True, timeout=timeout,
                        skip_flag=skip_flag)
@@ -662,6 +669,11 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None,
     # --- GETPSK if we have PIN but no PSK ---
     if (pin is not None and psk is None and not cancelled and not skipped
             and not (stop_flag and stop_flag.is_set())):
+        total_wait = GETPSK_COOL_SEC + GETPSK_FIRST
+        emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
+                         phase="GETPSK", countdown=total_wait,
+                         cd_max=total_wait, signal=signal,
+                         detail="PIN %s found — requesting WPA PSK" % pin))
         time.sleep(GETPSK_COOL_SEC)
         psk = _do_getpsk(mon, target, pin, emit, stop_flag, tool,
                          GETPSK_FIRST, run_id, method_name="getpsk",
@@ -789,13 +801,14 @@ def _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
                 break
             if skip_flag and skip_flag.is_set():
                 break
+            emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
+                             phase="GETPSK",
+                             countdown=max(0, int(
+                                 timeout - (time.time() - start))),
+                             cd_max=timeout,
+                             detail="Pin %s — requesting WPA PSK" % pin))
             ready, _, _ = select.select([fd], [], [], 0.5)
             if not ready:
-                emit(AttackEvent(EventType.PHASE, essid=essid, bssid=bssid,
-                                 phase="GETPSK",
-                                 countdown=max(0, int(
-                                     timeout - (time.time() - start))),
-                                 cd_max=timeout))
                 continue
             line = proc.stdout.readline()
             if not line:
