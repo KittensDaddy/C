@@ -96,6 +96,8 @@ button:disabled { opacity: .45; cursor: default; }
 .quiet { color: var(--action); background: var(--surface); border-color: var(--line); }
 .danger { background: var(--danger); color: var(--paper); font-size: 17px; min-height: 48px; }
 .wide { width: 100%; margin-top: 8px; }
+.job-actions { display: flex; gap: 8px; margin-top: 8px; }
+.job-actions button { flex: 1; width: auto; margin-top: 0; }
 nav {
   position: fixed;
   bottom: 0;

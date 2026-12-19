@@ -202,7 +202,7 @@ def prune_captures(cap_dir=None):
     return (removed, kept)
 
 
-def capture(mon, target, req, emit, stop_flag):
+def capture(mon, target, req, emit, stop_flag, skip_flag=None):
     """Capture a handshake for one target.
 
     target: {"essid","bssid","channel"}. Returns {"ok","cap","essid","bssid"}.
@@ -246,6 +246,9 @@ def capture(mon, target, req, emit, stop_flag):
                 if stop_flag and stop_flag.is_set():
                     return {"ok": False, "essid": essid, "bssid": bssid,
                             "cancelled": True}
+                if skip_flag and skip_flag.is_set():
+                    return {"ok": False, "essid": essid, "bssid": bssid,
+                            "skipped": True}
                 channel = _ap_channel(csv, bssid)
                 if channel:
                     tools.log("wpa: discovered channel %s for %s" % (
@@ -280,6 +283,9 @@ def capture(mon, target, req, emit, stop_flag):
             if stop_flag and stop_flag.is_set():
                 return {"ok": False, "essid": essid, "bssid": bssid,
                         "cancelled": True}
+            if skip_flag and skip_flag.is_set():
+                return {"ok": False, "essid": essid, "bssid": bssid,
+                        "skipped": True}
             elapsed = time.time() - start
             remaining = int(timeout - elapsed)
             if remaining <= 0:

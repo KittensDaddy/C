@@ -76,6 +76,7 @@ class JobController:
     def __init__(self, management_ssid=''):
         self.lock = threading.RLock()
         self.stop_flag = threading.Event()
+        self.skip_flag = threading.Event()
         self.management_ssid = management_ssid or ''
         self.networks = []
         self.cameras = []
@@ -153,6 +154,7 @@ class JobController:
             if self.busy():
                 raise Busy(self._busy_message())
             self.stop_flag = threading.Event()
+            self.skip_flag = threading.Event()
             self.job = dict(id=secrets.token_hex(8), kind=kind, status='running',
                             started=time.time(), progress={}, counters={}, activity=[], elapsed=0)
             self._job_clock = time.monotonic()
@@ -345,8 +347,10 @@ class JobController:
                 if not targets:
                     return dict(ok=False, error='No eligible targets remain after filters and exclusions')
                 self.event(dict(type='message', text='Attacking %d target(s)' % len(targets)))
+                skip = self.skip_flag
                 result = orchestrator.run(adapter[0], request=req,
-                                           status_cb=self.event, stop_flag=stop)
+                                           status_cb=self.event, stop_flag=stop,
+                                           skip_flag=skip)
                 return asdict(result)
             return self._submit(mode, operation)
 
@@ -364,8 +368,10 @@ class JobController:
                 raise ValueError('Adapter changed; review the run again')
             self.previews.pop(preview_id)
             def operation(stop):
+                skip = self.skip_flag
                 result = orchestrator.run(req.interface, request=req,
-                                           status_cb=self.event, stop_flag=stop)
+                                           status_cb=self.event, stop_flag=stop,
+                                           skip_flag=skip)
                 return asdict(result)
             return self._submit(req.preset['name'], operation)
 
@@ -377,6 +383,15 @@ class JobController:
                 self._record_activity(dict(type='job', text='Stop requested; cleaning up'))
                 self.job['status'] = 'stopping'
                 self.stop_flag.set()
+            return self.snapshot()
+
+    def skip(self, job_id):
+        with self.lock:
+            if job_id != self.job['id']:
+                raise ValueError('Job changed; refresh its state before skipping')
+            if self.busy() and not self.skip_flag.is_set():
+                self._record_activity(dict(type='message', text='Skip requested; moving to next target'))
+                self.skip_flag.set()
             return self.snapshot()
 
     def cameras_state(self):

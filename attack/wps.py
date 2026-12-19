@@ -332,7 +332,8 @@ def oneshot_attempt(managed, target, req, emit, stop_flag, run_id=None):
             "essid": essid, "bssid": bssid}
 
 
-def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None):
+def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
+                  skip_flag=None):
     """Single reaver/bully pixie attempt. Returns dict with pin/psk/reason/timings."""
     bssid = target["bssid"]
     essid = target.get("essid") or bssid
@@ -387,6 +388,10 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None):
             if stop_flag and stop_flag.is_set():
                 fail_reason = "cancelled"
                 out["cancelled"] = True
+                break
+            if skip_flag and skip_flag.is_set():
+                fail_reason = "skipped"
+                out["skipped"] = True
                 break
             now = elapsed()
             if hold_deadline is not None:
@@ -533,7 +538,7 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None):
 
 
 def _do_getpsk(mon, target, pin, emit, stop_flag, tool, timeout, run_id,
-               method_name="getpsk"):
+               method_name="getpsk", skip_flag=None):
     essid = target.get("essid") or target.get("bssid")
     bssid = target.get("bssid")
     t0 = time.time()
@@ -541,7 +546,8 @@ def _do_getpsk(mon, target, pin, emit, stop_flag, tool, timeout, run_id,
                      phase="GETPSK", countdown=timeout, cd_max=timeout,
                      signal=target.get("signal")))
     psk = _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
-                       tool=tool, ignore_locks=True, timeout=timeout)
+                       tool=tool, ignore_locks=True, timeout=timeout,
+                       skip_flag=skip_flag)
     t = time.time() - t0
     wps_log.method({
         "run_id": run_id, "bssid": bssid, "essid": essid,
@@ -553,7 +559,8 @@ def _do_getpsk(mon, target, pin, emit, stop_flag, tool, timeout, run_id,
     return psk
 
 
-def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
+def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None,
+          skip_flag=None):
     """Multi-method WPS. Returns ok/psk/pin + mon (may change after OneShot)."""
     run_id = run_id or wps_log.new_run_id()
     bssid = target["bssid"]
@@ -574,9 +581,13 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
     # --- 1) reaver/bully pixie ---
     primary = "bully_pixie" if tool == "bully" else "reaver_pixie"
     methods_tried.append(primary)
-    r = _reaver_pixie(mon, target, req, emit, stop_flag)
+    skipped = False
+    r = _reaver_pixie(mon, target, req, emit, stop_flag,
+                      skip_flag=skip_flag)
     if r.get("cancelled"):
         cancelled = True
+    if r.get("skipped"):
+        skipped = True
     wps_log.method({
         "run_id": run_id, "bssid": bssid, "essid": essid, "ch": channel,
         "sig": signal, "method": primary, "attempt": 1,
@@ -598,7 +609,8 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
 
     # If reaver can't see/associate with the AP (no beacon/no assoc/no M3),
     # retry the same target with bully (wifite's other WPS engine).
-    if (not r.get("ok") and not r.get("cancelled") and tool != "bully"
+    if (not r.get("ok") and not r.get("cancelled") and not r.get("skipped")
+            and tool != "bully"
             and r.get("reason") in ("no beacon", "no assoc", "no m3")
             and not (stop_flag and stop_flag.is_set())
             and tools.tool_ok(tools.BULLY)):
@@ -606,9 +618,11 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
         tools.log("wps: reaver %s — retrying with bully %s"
                   % (r.get("reason"), bssid))
         b = _reaver_pixie(mon, target, req, emit, stop_flag,
-                          tool_override="bully")
+                          tool_override="bully", skip_flag=skip_flag)
         if b.get("cancelled"):
             cancelled = True
+        if b.get("skipped"):
+            skipped = True
         wps_log.method({
             "run_id": run_id, "bssid": bssid, "essid": essid, "ch": channel,
             "sig": signal, "method": "bully_pixie", "attempt": 1,
@@ -635,11 +649,12 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
     # so a wedge can't cut the reaver pixie list short.
 
     # --- GETPSK if we have PIN but no PSK ---
-    if (pin is not None and psk is None and not cancelled
+    if (pin is not None and psk is None and not cancelled and not skipped
             and not (stop_flag and stop_flag.is_set())):
         time.sleep(GETPSK_COOL_SEC)
         psk = _do_getpsk(mon, target, pin, emit, stop_flag, tool,
-                         GETPSK_FIRST, run_id, method_name="getpsk")
+                         GETPSK_FIRST, run_id, method_name="getpsk",
+                         skip_flag=skip_flag)
         if psk:
             psk_from = "getpsk"
 
@@ -647,6 +662,8 @@ def pixie(mon, target, req, emit, stop_flag, run_id=None, iface_name=None):
               "run_id": run_id}
     if cancelled:
         result["cancelled"] = True
+    if skipped:
+        result["skipped"] = True
 
     if psk is not None or pin is not None:
         emit(AttackEvent(EventType.CRACKED, essid=essid, bssid=bssid,
@@ -700,15 +717,17 @@ def recover_psk(iface, target, pin, emit, stop_flag=None, timeout=GETPSK_TIMEOUT
 
 
 def recover_psk_on(mon, target, pin, emit, stop_flag=None, tool="reaver",
-                   timeout=GETPSK_TIMEOUT):
+                   timeout=GETPSK_TIMEOUT, skip_flag=None):
     essid = target.get("essid") or target.get("bssid")
     bssid = target.get("bssid")
     return _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
-                        timeout=timeout, tool=tool, ignore_locks=True)
+                        timeout=timeout, tool=tool, ignore_locks=True,
+                        skip_flag=skip_flag)
 
 
 def _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
-                 timeout=GETPSK_TIMEOUT, tool="reaver", ignore_locks=False):
+                 timeout=GETPSK_TIMEOUT, tool="reaver", ignore_locks=False,
+                 skip_flag=None):
     """Known-PIN → PSK only (not online BF). Uses reaver -p / bully -p."""
     bin_path = tools.BULLY if tool == "bully" else tools.REAVER
     if not tools.tool_ok(bin_path):
@@ -756,6 +775,8 @@ def _recover_psk(mon, target, pin, emit, essid, bssid, stop_flag,
     try:
         while (time.time() - start) < timeout:
             if stop_flag and stop_flag.is_set():
+                break
+            if skip_flag and skip_flag.is_set():
                 break
             ready, _, _ = select.select([fd], [], [], 0.5)
             if not ready:

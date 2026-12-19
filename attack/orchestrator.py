@@ -439,7 +439,7 @@ def _retry_pending_oneshot(pending, pending_getpsk, mon, iface, iface_name,
 
 
 def _retry_pending_getpsk(pending, mon, iface, iface_name, req, emit,
-                          status_cb, stop_flag, results):
+                          status_cb, stop_flag, results, skip_flag=None):
     """After the target list: one more GETPSK pass for PIN-without-PSK APs.
 
     Pixie often locks/rate-limits WPS; waiting until the list finishes gives
@@ -483,7 +483,14 @@ def _retry_pending_getpsk(pending, mon, iface, iface_name, req, emit,
                          phase="GETPSK", countdown=wps.GETPSK_TIMEOUT,
                          cd_max=wps.GETPSK_TIMEOUT, signal=t.get("signal")))
         t0 = time.time()
-        psk = wps.recover_psk_on(mon, t, pin, emit, stop_flag, tool=tool)
+        psk = wps.recover_psk_on(mon, t, pin, emit, stop_flag, tool=tool,
+                                 skip_flag=skip_flag)
+        if skip_flag and skip_flag.is_set():
+            skip_flag.clear()
+            emit(AttackEvent(EventType.SKIPPED, essid=essid, bssid=bssid,
+                             detail="skipped"))
+            results["skipped"] = results.get("skipped", 0) + 1
+            continue
         elapsed = time.time() - t0
         wps_log.method({
             "run_id": run_id, "bssid": bssid, "essid": essid,
@@ -519,19 +526,20 @@ def _retry_pending_getpsk(pending, mon, iface, iface_name, req, emit,
 # Main entry
 # ---------------------------------------------------------------------------
 def run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
-        request=None):
+        request=None, skip_flag=None):
     """Keep the LCD interface while accepting an explicit phone job snapshot."""
     from attack.jobs import radio_lock
     if not radio_lock.acquire(blocking=False):
         return AttackResult(ok=False, error="external radio is busy")
     try:
-        return _run(iface, preset, progress_cb, status_cb, stop_flag, request)
+        return _run(iface, preset, progress_cb, status_cb, stop_flag, request,
+                    skip_flag=skip_flag)
     finally:
         radio_lock.release()
 
 
 def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
-         request=None):
+         request=None, skip_flag=None):
     # Fast path: use the iface the UI already picked. Do NOT USB-recover here —
     # that was adding 10–20s to every Rush start.
     if not iface:
@@ -555,7 +563,7 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
 
     run_id = wps_log.new_run_id()
     results = {"cracked": [], "handshakes": [], "failed": [], "cancelled": False,
-               "run_id": run_id,
+               "run_id": run_id, "skipped": 0,
                "psk_inline": 0, "pin_only": 0,
                "win_reaver": 0, "win_oneshot": 0, "win_vendor": 0,
                "psk_getpsk": 0, "psk_retry": 0}
@@ -634,13 +642,21 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                         continue
                 else:
                     r = wps.pixie(mon, t, req, emit, stop_flag,
-                                  run_id=run_id, iface_name=iface_name)
+                                  run_id=run_id, iface_name=iface_name,
+                                  skip_flag=skip_flag)
                     if r.get("mon"):
                         mon = r["mon"]
                         config.Runtime.monitor_iface = mon
                     if r.get("cancelled"):
                         results["cancelled"] = True
                         break
+                    if r.get("skipped"):
+                        if skip_flag:
+                            skip_flag.clear()
+                        results["skipped"] = results.get("skipped", 0) + 1
+                        emit(AttackEvent(EventType.SKIPPED, essid=t.get("essid"),
+                                         bssid=t.get("bssid"), detail="skipped"))
+                        continue
                     if r.get("ok"):
                         cred = r.get("psk") or r.get("pin")
                         results["cracked"].append({"essid": r["essid"], "psk": cred,
@@ -676,7 +692,8 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
             if "pmkid" in req.attacks and pmkid_mod and not pmkid_adapter_dead:
                 # wifite-style: no rtw88 reload. hcxdumptool runs straight on the
                 # monitor iface; full driver reloads hard-wedge the RTL8822BU.
-                r = pmkid_mod.capture(mon, t, req, emit, stop_flag)
+                r = pmkid_mod.capture(mon, t, req, emit, stop_flag,
+                                       skip_flag=skip_flag)
                 if "mon" in r:
                     if r["mon"]:
                         # hcxdumptool leaves the iface in monitor; keep `mon`
@@ -691,6 +708,13 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                         tools.log("pmkid: adapter gone — disabling PMKID "
                                   "for rest of run %s" % run_id)
                         pmkid_adapter_dead = True
+                if r.get("skipped"):
+                    if skip_flag:
+                        skip_flag.clear()
+                    results["skipped"] = results.get("skipped", 0) + 1
+                    emit(AttackEvent(EventType.SKIPPED, essid=t.get("essid"),
+                                     bssid=t.get("bssid"), detail="skipped"))
+                    continue
                 if r.get("ok"):
                     results["handshakes"].append({"essid": r["essid"],
                                                   "cap": r.get("hash")})
@@ -699,10 +723,18 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                     continue
 
             if "wpa" in req.attacks:
-                r = wpa.capture(mon, t, req, emit, stop_flag)
+                r = wpa.capture(mon, t, req, emit, stop_flag,
+                                skip_flag=skip_flag)
                 if r.get("cancelled"):
                     results["cancelled"] = True
                     break
+                if r.get("skipped"):
+                    if skip_flag:
+                        skip_flag.clear()
+                    results["skipped"] = results.get("skipped", 0) + 1
+                    emit(AttackEvent(EventType.SKIPPED, essid=t.get("essid"),
+                                     bssid=t.get("bssid"), detail="skipped"))
+                    continue
                 if r.get("ok"):
                     results["handshakes"].append({"essid": r["essid"],
                                                   "cap": r.get("cap")})
@@ -717,7 +749,7 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                 emit, status_cb, stop_flag, results)
         getpsk_ok = _retry_pending_getpsk(
             pending_getpsk, mon, iface, iface_name, req, emit, status_cb,
-            stop_flag, results)
+            stop_flag, results, skip_flag=skip_flag)
     finally:
         iface_mod.disable_monitor(config.Runtime.monitor_iface or iface_name)
         # In AP mode (preserve_management=True) leave the external radio

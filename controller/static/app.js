@@ -13,7 +13,7 @@ const phases = {
   HS: ['Handshake capture', 'airodump-ng is listening for a WPA handshake.'],
   PMKID: ['PMKID capture', 'hcxdumptool is collecting authentication data.']
 };
-const modeTitles = {pixie:'Pixie', oneshot:'OneShot', wps:'WPS Pixie + OneShot',
+const modeTitles = {pixie:'Pixie', wps:'WPS Pixie (reaver + bully)',
   pmkid:'PMKID', wpa:'WPA Handshake', scan:'Network scan', cameras:'Camera scan',
   camera:'Camera probe', crack:'Crack on-box', upload:'Upload capture'};
 const countersLabels = {cracked:'Recovered', handshake:'Handshakes', pmkid:'PMKIDs',
@@ -115,8 +115,7 @@ function renderModeSummary() {
   const mode=$('mode').value;
   const notes={
     pixie:'reaver pixie-dust on every eligible WPS network.',
-    oneshot:'OneShot managed-mode pixie-dust only.',
-    wps:'reaver pixie-dust, then OneShot fallback. Closest to original PIXIE Rush.',
+    wps:'reaver pixie-dust with bully fallback.',
     pmkid:'clientless PMKID capture (no deauth).',
     wpa:'WPA handshake capture with deauth bursts.'
   };
@@ -149,7 +148,11 @@ function renderState(value) {
   $('countdown').textContent=busy && p.countdown != null ? p.countdown : '—';
   $('counters').textContent=Object.entries(job.counters || {}).map(([k,v]) => `${countersLabels[k] || k}: ${v}`).join(' · ');
   $('job-error').textContent=job.error || '';
-  $('stop').hidden=!busy; $('stop').disabled=job.status==='stopping'; $('stop').textContent=job.status==='stopping' ? 'Stopping…' : 'Stop';
+  const attackKinds=['pixie','wps','pmkid','wpa'];
+  $('job-actions').hidden=!busy;
+  $('skip').hidden=!(busy && attackKinds.includes(job.kind));
+  $('skip').disabled=job.status!=='running';
+  $('stop').disabled=job.status==='stopping'; $('stop').textContent=job.status==='stopping' ? 'Stopping…' : 'Stop';
   const device=state.device || {}, battery=device.battery;
   const adapterRow=element('p',undefined,'device-row'), batteryRow=element('p',undefined,'device-row');
   adapterRow.append(element('span','Adapter'),element('span',device.adapter ? device.adapter.join(' / ') : 'Unavailable'));
@@ -167,6 +170,7 @@ $('mode').onchange=()=>{ invalidatePreview(); renderModeSummary(); };
 $('review').onclick=action(async()=>{ const data=await api('preview',{mode:$('mode').value,bssids:[...selected]}); previewId=data.preview_id; $('preview-targets').replaceChildren(...data.targets.map(n=>element('p',`${n.essid || n.bssid} · ${n.bssid}`))); $('preview-plan').textContent=data.lines.join('\n'); $('preview').hidden=false; });
 $('auto').onclick=action(async()=>{ await api('auto',{mode:$('mode').value}); invalidatePreview(); renderState(await api('state')); });
 $('start').onclick=action(async()=>{ if(!previewId) throw new Error('Review this run before starting.'); await api('run',{preview_id:previewId}); invalidatePreview(); renderState(await api('state')); });
+$('skip').onclick=action(async()=>{ renderState(await api('skip',{job_id:state.job.id})); });
 $('stop').onclick=action(async()=>{ renderState(await api('stop',{job_id:state.job.id})); });
 function renderSettings() {
   $('band').value=settings.band; $('signal').value=settings.min_signal;

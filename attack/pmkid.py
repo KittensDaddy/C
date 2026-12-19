@@ -28,7 +28,7 @@ def _band_channel(channel):
         return None
 
 
-def capture(mon, target, req, emit, stop_flag):
+def capture(mon, target, req, emit, stop_flag, skip_flag=None):
     """Try to grab a PMKID for one target. Returns {"ok","hash","essid","bssid"}.
 
     wifite-style: run hcxdumptool straight on the already-monitor interface — no
@@ -87,6 +87,9 @@ def capture(mon, target, req, emit, stop_flag):
             if stop_flag and stop_flag.is_set():
                 return {"ok": False, "essid": essid, "bssid": bssid,
                         "cancelled": True, "mon": ifname}
+            if skip_flag and skip_flag.is_set():
+                return {"ok": False, "essid": essid, "bssid": bssid,
+                        "skipped": True, "mon": ifname}
             if proc.poll() is not None:
                 # Process exited on its own — either --exitoneapol fired (a
                 # hit) or it crashed immediately (e.g. bad flags/busy driver).

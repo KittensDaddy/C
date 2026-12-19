@@ -228,6 +228,7 @@ class JobTests(unittest.TestCase):
             self.jobs.worker.join(2)
             scan.assert_called_once()
             request = run.call_args.kwargs['request']
+            self.assertIs(run.call_args.kwargs['skip_flag'], self.jobs.skip_flag)
             self.assertEqual(set(request.target_bssids),
                              {TARGET['bssid'], '02:00:00:00:00:02'})
             self.assertEqual(self.jobs.snapshot()['job']['status'], 'done')
@@ -266,9 +267,15 @@ class JobTests(unittest.TestCase):
                 self.jobs.update_settings(DEFAULTS)
             with self.assertRaises(ValueError):
                 self.jobs.stop('stale-id')
+            with self.assertRaises(ValueError):
+                self.jobs.skip('stale-id')
             snapshot = self.jobs.snapshot()
             self.assertEqual(snapshot['job']['id'], job_id)
             self.assertFalse(self.jobs.stop_flag.is_set())
+            self.assertFalse(self.jobs.skip_flag.is_set())
+            self.jobs.skip(job_id)
+            self.assertTrue(self.jobs.skip_flag.is_set())
+            self.assertEqual(self.jobs.snapshot()['job']['status'], 'running')
             self.jobs.stop(job_id)
             self.jobs.worker.join(2)
             self.assertEqual(self.jobs.snapshot()['job']['status'], 'cancelled')
@@ -504,7 +511,7 @@ class HttpTests(unittest.TestCase):
         for path in ('state', 'settings', 'results', 'events', 'download/capture.cap',
                      'cameras', 'syscheck'):
             self.assertEqual(self.request('/api/' + path)[0], 401)
-        for path in ('scan', 'auto', 'run', 'stop', 'settings', 'crack',
+        for path in ('scan', 'auto', 'run', 'stop', 'skip', 'settings', 'crack',
                      'cameras/scan', 'cameras/attack'):
             self.assertEqual(self.request('/api/' + path, {})[0], 401)
 
@@ -521,6 +528,9 @@ class HttpTests(unittest.TestCase):
         with patch.object(self.jobs, 'auto', return_value='job1') as auto:
             self.assertEqual(self.request('/api/auto', {'mode': 'wps'})[0], 202)
             auto.assert_called_once_with('wps')
+        with patch.object(self.jobs, 'skip', return_value={'job': {'status': 'running'}}) as skip:
+            self.assertEqual(self.request('/api/skip', {'job_id': 'job1'})[0], 200)
+            skip.assert_called_once_with('job1')
         with patch.object(self.jobs, 'cameras_scan', return_value='job2'):
             self.assertEqual(self.request('/api/cameras/scan', {})[0], 202)
         self.assertEqual(self.request('/api/syscheck')[0], 200)

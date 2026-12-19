@@ -35,8 +35,7 @@
         <div class="panel" id="run-setup">
           <label>Mode<select id="mode">
             <option value="pixie">Pixie (reaver)</option>
-            <option value="oneshot">OneShot</option>
-            <option value="wps">WPS Pixie + OneShot</option>
+            <option value="wps">WPS Pixie (reaver + bully)</option>
             <option value="pmkid">PMKID</option>
             <option value="wpa">WPA Handshake</option>
           </select></label>
@@ -45,7 +44,7 @@
           <button id="review" class="wide quiet">Review selected networks</button>
         </div>
         <div id="preview" class="panel" hidden><h3>Ready to run</h3><div id="preview-targets"></div><pre id="preview-plan"></pre><button id="start" class="wide">Start run</button></div>
-        <div id="live" class="panel" aria-live="polite"><div class="heading"><h3 id="job-title">No active job</h3><span id="job-status">Idle</span></div><p id="job-target">Choose networks to begin.</p><p id="job-phase" class="phase"></p><p id="job-detail"></p><div id="job-facts" class="job-facts"></div><div class="countdown"><span id="countdown">—</span><small>seconds remaining<br>in this phase</small></div><progress id="phase-progress" aria-label="Phase elapsed" hidden></progress><p id="counters"></p><p id="job-error"></p><button id="stop" class="danger wide" hidden>Stop</button><p class="muted">Work continues when Safari is closed or your phone locks.</p></div>
+        <div id="live" class="panel" aria-live="polite"><div class="heading"><h3 id="job-title">No active job</h3><span id="job-status">Idle</span></div><p id="job-target">Choose networks to begin.</p><p id="job-phase" class="phase"></p><p id="job-detail"></p><div id="job-facts" class="job-facts"></div><div class="countdown"><span id="countdown">—</span><small>seconds remaining<br>in this phase</small></div><progress id="phase-progress" aria-label="Phase elapsed" hidden></progress><p id="counters"></p><p id="job-error"></p><div id="job-actions" class="job-actions" hidden><button id="skip" class="quiet" hidden>Skip target</button><button id="stop" class="danger">Stop</button></div><p class="muted">Work continues when Safari is closed or your phone locks.</p></div>
         <div class="panel" id="activity-panel"><h3>Activity console</h3><div class="console-toolbar"><span id="job-elapsed">00:00 elapsed</span><span id="activity-count">0 events</span></div><div id="activity-log" class="activity-log" tabindex="0" role="region" aria-label="Job activity"><p id="activity-empty">Waiting for a scan or run.</p><ol id="activity-list"></ol></div></div>
       </section>
       <section id="results" data-page hidden>

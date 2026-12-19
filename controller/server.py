@@ -231,6 +231,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(202, {'job_id': jobs.run(body['preview_id'])})
             if path == '/api/stop' and set(body) == {'job_id'}:
                 return self.reply(200, jobs.stop(body['job_id']))
+            if path == '/api/skip' and set(body) == {'job_id'}:
+                return self.reply(200, jobs.skip(body['job_id']))
             if path == '/api/settings':
                 return self.reply(200, jobs.update_settings(body))
             if path == '/api/cameras/scan' and not body:
