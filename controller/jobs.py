@@ -96,6 +96,11 @@ class JobController:
     def busy(self):
         return self.job['status'] in ('running', 'stopping')
 
+    def _busy_message(self):
+        job = self.job
+        return "Job '%s' is still running (%s) — wait or press Stop" % (
+            job.get('kind') or 'scan', job.get('status') or 'running')
+
     def snapshot(self):
         with self.lock:
             job = deepcopy(self.job)
@@ -130,7 +135,7 @@ class JobController:
         settings = validate_settings(value)
         with self.lock:
             if self.busy():
-                raise Busy('Stop the current job before changing settings')
+                raise Busy(self._busy_message())
             saved = load_settings()
             saved['phone'] = settings
             if not save_settings(saved):
@@ -148,7 +153,7 @@ class JobController:
     def _submit(self, kind, operation):
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             self.stop_flag = threading.Event()
             self.job = dict(id=secrets.token_hex(8), kind=kind, status='running',
                             started=time.time(), progress={}, counters={}, activity=[], elapsed=0)
@@ -273,7 +278,7 @@ class JobController:
     def scan(self):
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             adapter = self._external()
             settings = deepcopy(self.settings)
 
@@ -293,7 +298,7 @@ class JobController:
             raise ValueError('Select at least one scanned BSSID')
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             adapter = self._external()
             settings = deepcopy(self.settings)
             wanted = set(b.upper() for b in bssids)
@@ -318,7 +323,7 @@ class JobController:
             raise ValueError('Choose Pixie, OneShot, WPS, PMKID or WPA Handshake')
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             adapter = self._external()
             settings = deepcopy(self.settings)
 
@@ -353,7 +358,7 @@ class JobController:
             raise ValueError('Review the run before starting')
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             preview = self.previews.get(preview_id)
             if not preview or preview[0] < time.monotonic():
                 raise ValueError('Review expired; review the run again')
@@ -386,7 +391,7 @@ class JobController:
     def cameras_scan(self):
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
 
             def operation(stop):
                 def progress(done, total, found):
@@ -407,7 +412,7 @@ class JobController:
             raise ValueError('Invalid camera address')
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             fp = next((deepcopy(c) for c in self.cameras if c.get('ip') == ip), None)
             if not fp:
                 raise ValueError('Scan for cameras first')
@@ -456,7 +461,7 @@ class JobController:
         path = self._capture_path(name)
         with self.lock:
             if self.busy():
-                raise Busy('A scan or run is already active')
+                raise Busy(self._busy_message())
             entry = next((deepcopy(e) for e in load_cracked()
                           if e.get('cap') and Path(e['cap']).name == name), None)
             if entry is None:

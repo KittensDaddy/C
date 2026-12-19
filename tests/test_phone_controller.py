@@ -80,6 +80,8 @@ class AccessPointTests(unittest.TestCase):
         self.assertIn('wpa_passphrase=11200011\n', hostapd)
         self.assertIn('interface=wl0\n', hostapd)
         self.assertIn('ignore_broadcast_ssid=0', hostapd)
+        self.assertIn('interface-name:wl0;interface-name:wlan0',
+                      ap.nm_unmanaged_config())
         dns = ap.dnsmasq_config()
         self.assertIn('interface=wl0', dns)
         self.assertIn('dhcp-range=192.168.50.10,192.168.50.100', dns)
@@ -359,8 +361,7 @@ class JobTests(unittest.TestCase):
         request = self.jobs.previews[preview_id][1]
         stop = threading.Event()
         stop.set()
-        with patch.object(orchestrator.iface_mod, 'reset_external_driver', return_value='wlan1') as reset, \
-             patch.object(orchestrator.iface_mod, 'enable_monitor', return_value='wlan1'), \
+        with patch.object(orchestrator.iface_mod, 'enable_monitor', return_value='wlan1'), \
              patch.object(orchestrator.iface_mod, 'disable_monitor') as disable, \
              patch.object(orchestrator, '_nm_set_managed') as managed, \
              patch.object(orchestrator.iface_mod, 'pick_external') as external, \
@@ -370,8 +371,7 @@ class JobTests(unittest.TestCase):
             self.assertTrue(result.cancelled)
             restore.assert_called_once_with(preserve_management=True)
             external.assert_not_called()
-            reset.assert_called_once_with('wlan1')
-            managed.assert_any_call('wlan1', False)
+            managed.assert_called_once_with('wlan1', False)
             disable.assert_called_once_with('wlan1')
 
     def test_wps_reaver_matches_wifite_flags(self):

@@ -129,10 +129,15 @@ def dnsmasq_unit():
 
 
 def nm_unmanaged_config():
+    # Keep both radios away from NetworkManager: wl0 is the AP owned by
+    # hostapd, and wlan0 is the external attack radio owned by the controller.
+    # Putting both in one stanza avoids another conf.d file overriding the
+    # unmanaged-devices list (which let NM grab wl0 and killed the AP).
     return (
         '# Managed by wifibox (network/access_point.py)\n'
         '[keyfile]\n'
-        'unmanaged-devices=interface-name:%s\n' % AP_INTERFACE
+        'unmanaged-devices=interface-name:%s;interface-name:wlan0\n'
+        % AP_INTERFACE
     )
 
 
