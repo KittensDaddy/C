@@ -86,7 +86,7 @@ $('login-form').onsubmit = action(async () => {
 });
 $('logout').onclick = action(async () => { await api('logout',{}); signedOut(); });
 function activeJob() { return state && ['running','stopping'].includes(state.job.status); }
-function visibleNetworks() { return (state?.networks || []).filter(n => { const band = $('band').value, min = $('signal').value, channel = Number(n.channel); return (band === 'Both' || (band === '2.4' ? channel > 0 && channel <= 14 : channel > 14)) && (min === 'Off' || (n.signal != null && n.signal >= Number(min))); }); }
+function visibleNetworks() { return (state?.networks || []).filter(n => { const band = ($('band').value || 'Both').trim(), min = $('signal').value, channel = Number(n.channel); const bandOk = (band !== '2.4' && band !== '5') ? true : (band === '2.4' ? channel > 0 && channel <= 14 : channel > 14); return bandOk && (min === 'Off' || (n.signal != null && n.signal >= Number(min))); }); }
 function renderNetworks() {
   const root = $('network-list'); root.replaceChildren(); const rows = visibleNetworks();
   const existing = new Set(rows.filter(n => !n.excluded).map(n => n.bssid.toUpperCase()));
@@ -173,7 +173,7 @@ $('start').onclick=action(async()=>{ if(!previewId) throw new Error('Review this
 $('skip').onclick=action(async()=>{ renderState(await api('skip',{job_id:state.job.id})); });
 $('stop').onclick=action(async()=>{ renderState(await api('stop',{job_id:state.job.id})); });
 function renderSettings() {
-  $('band').value=settings.band; $('signal').value=settings.min_signal;
+  $('band').value=(settings.band === '2.4' || settings.band === '5') ? settings.band : 'Both'; $('signal').value=settings.min_signal;
   $('settings-fields').replaceChildren();
   fields.forEach(([key,title,min,max])=>{ const label=element('label',title), input=element('input'); input.id=key; input.type='number'; input.inputMode='numeric'; input.required=true; input.min=min; input.max=max; input.value=settings[key]; label.append(input); $('settings-fields').append(label); });
   $('ignore-cracked').checked=settings.ignore_cracked;
