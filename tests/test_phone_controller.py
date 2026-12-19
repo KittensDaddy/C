@@ -434,6 +434,41 @@ class JobTests(unittest.TestCase):
             run.assert_called_once()
             self.assertEqual(run.call_args.args[0][:2], ['ip', 'link'])
 
+    def test_reaver_pixie_parses_pin_without_crashing(self):
+        class FakeStdout:
+            def __init__(self, lines):
+                self.lines = list(lines)
+            def fileno(self):
+                return 1
+            def readline(self):
+                return self.lines.pop(0) if self.lines else ''
+        class FakeProc:
+            def __init__(self, lines):
+                self.stdout = FakeStdout(lines)
+                self.stdin = None
+            def poll(self):
+                return 0
+        lines = [
+            '[+] Received beacon from 16:11:5D:97:6F:09\n',
+            '[+] Received M1 message\n',
+            '[+] Sending M2 message\n',
+            '[+] WPS pin:  85711488\n',
+        ]
+        req = orchestrator.build_request('wlan1', {
+            'name': 'pixie', 'attacks': ('wps',), 'wps_time': 60,
+            'ignore_cracked': False})
+        target = dict(essid='True WiFi_NOI', bssid='16:11:5D:97:6F:09',
+                      channel='3', signal=-60)
+        with patch.object(wps, '_spawn', return_value=FakeProc(lines)), \
+             patch.object(wps.iface_mod, 'lock_channel', return_value=True), \
+             patch.object(wps, '_stop_proc'), \
+             patch.object(wps.select, 'select', side_effect=lambda r, w, x, t: (r, [], [])), \
+             patch.object(wps.tools, 'log'):
+            result = wps._reaver_pixie('wlan1', target, req, lambda ev: None,
+                                       threading.Event())
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['pin'], '85711488')
+
     def test_wps_stop_proc_interrupts_before_terminate(self):
         class FakeProc:
             def __init__(self):

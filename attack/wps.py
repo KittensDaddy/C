@@ -514,7 +514,7 @@ def _reaver_pixie(mon, target, req, emit, stop_flag, tool_override=None,
                 break
             m = _pin_from_line(line)
             if m and hold_deadline is None:
-                pin = m.group(1)
+                pin = m
                 t_pin = elapsed()
                 saw_exchange = True
                 tools.log("wps: PIXIE PIN %s %s — hold %ss for PSK" % (

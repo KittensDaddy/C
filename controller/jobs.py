@@ -9,6 +9,7 @@ import socket
 import stat
 import threading
 import time
+import traceback
 from types import MappingProxyType
 
 import config
@@ -169,11 +170,12 @@ class JobController:
                 error = None
                 try:
                     result = operation(stop)
-                except Exception:
+                except Exception as exc:
                     # Do not leak credentials, paths or tool output in HTTP errors.
                     error = 'Job failed; check the device log'
                     from attack.tools import log
-                    log('phone job failed id=%s kind=%s' % (job_id, kind))
+                    log('phone job failed id=%s kind=%s error=%s\n%s' % (
+                        job_id, kind, type(exc).__name__, traceback.format_exc()))
                 finally:
                     with self.lock:
                         self.job['result'] = result
