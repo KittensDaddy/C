@@ -25,12 +25,10 @@ DEFAULTS = dict(scan_seconds=15, wps_seconds=60, wpa_seconds=300,
 LIMITS = dict(scan_seconds=(3, 100), wps_seconds=(10, 360),
               wpa_seconds=(10, 900), deauth_seconds=(0, 30), deauth_count=(0, 20),
               max_targets=(0, 100))
-MODES = {'pixie': frozenset({'wps'}), 'oneshot': frozenset({'wps'}),
-         'wps': frozenset({'wps'}), 'pmkid': frozenset({'pmkid'}),
-         'wpa': frozenset({'wpa'})}
-MODE_LABELS = {'pixie': 'Pixie', 'oneshot': 'OneShot',
-               'wps': 'WPS Pixie + OneShot', 'pmkid': 'PMKID',
-               'wpa': 'WPA Handshake'}
+MODES = {'pixie': frozenset({'wps'}), 'wps': frozenset({'wps'}),
+         'pmkid': frozenset({'pmkid'}), 'wpa': frozenset({'wpa'})}
+MODE_LABELS = {'pixie': 'Pixie', 'wps': 'WPS Pixie (reaver + bully)',
+               'pmkid': 'PMKID', 'wpa': 'WPA Handshake'}
 MAC = re.compile(r'^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
 IPV4 = re.compile(r'^(?:\d{1,3}\.){3}\d{1,3}$')
 CAPTURE_SUFFIXES = ('.cap', '.pcap', '.pcapng', '.22000', '.hccapx')
@@ -262,8 +260,7 @@ class JobController:
         wanted = sorted({config._norm_bssid(n['bssid']) for n in rows})
         exclusions = [e for e in (self.management_ssid, 'LDGARMENT_2.4G') if e]
         preset = dict(name=mode, attacks=tuple(MODES[mode]),
-                      oneshot=mode in ('oneshot', 'wps'),
-                      oneshot_only=mode == 'oneshot')
+                      oneshot=False, oneshot_only=False)
         req = AttackRequest(interface=adapter[0], preset=freeze(preset),
             attacks=MODES[mode], target_bssids=tuple(wanted),
             exclude_bssids=tuple(settings['excluded_bssids']) + tuple(config.Runtime.excluded_bssids),
@@ -292,7 +289,7 @@ class JobController:
 
     def preview(self, mode, bssids):
         if mode not in MODES:
-            raise ValueError('Choose Pixie, OneShot, WPS, PMKID or WPA Handshake')
+            raise ValueError('Choose Pixie, WPS, PMKID or WPA Handshake')
         if not isinstance(bssids, list) or not 1 <= len(bssids) <= 256 or any(
                 not isinstance(b, str) or not MAC.fullmatch(b) for b in bssids):
             raise ValueError('Select at least one scanned BSSID')
@@ -320,7 +317,7 @@ class JobController:
     def auto(self, mode):
         """Simple wifite-style command: scan, then attack every eligible AP."""
         if mode not in MODES:
-            raise ValueError('Choose Pixie, OneShot, WPS, PMKID or WPA Handshake')
+            raise ValueError('Choose Pixie, WPS, PMKID or WPA Handshake')
         with self.lock:
             if self.busy():
                 raise Busy(self._busy_message())

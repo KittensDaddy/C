@@ -260,8 +260,6 @@ def plan_lines(req, n_targets):
             lines.append("WPS pixie %s %ss" % (
                 config.opt_state(req.attack_modes, "WPS Tool", "reaver"),
                 config.opt_int(req.timing, "WPS Timeout", 180)))
-            if not pf.get("oneshot", True):
-                lines.append("  (no OneShot)")
     if "pmkid" in req.attacks:
         lines.append("PMKID %ss (clientless)" %
                      config.opt_int(req.timing, "WPA Timeout", 300))
@@ -713,7 +711,7 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                 else:
                     results["failed"].append(r.get("essid"))
 
-        if bool((req.preset or {}).get("oneshot", True)):
+        if bool((req.preset or {}).get("oneshot", False)):
             _retry_pending_oneshot(
                 pending_oneshot, pending_getpsk, mon, iface, iface_name, req,
                 emit, status_cb, stop_flag, results)

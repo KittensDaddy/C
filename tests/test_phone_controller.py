@@ -178,8 +178,8 @@ class JobTests(unittest.TestCase):
         return self.jobs.preview(mode, [bssid])
 
     def test_all_modes_dispatch_with_frozen_requests(self):
-        configs = [('pixie', {'wps'}, False, False), ('oneshot', {'wps'}, True, True),
-                   ('wps', {'wps'}, True, False), ('pmkid', {'pmkid'}, False, False),
+        configs = [('pixie', {'wps'}, False, False),
+                   ('wps', {'wps'}, False, False), ('pmkid', {'pmkid'}, False, False),
                    ('wpa', {'wpa'}, False, False)]
         for mode, attacks, oneshot, oneshot_only in configs:
             preview = self.preview(mode)
@@ -193,6 +193,8 @@ class JobTests(unittest.TestCase):
                 self.assertEqual(request.preset['oneshot'], oneshot)
                 with self.assertRaises(TypeError):
                     request.target_snapshot[0]['bssid'] = 'changed'
+        with self.assertRaises(ValueError):
+            self.preview('oneshot')
 
     def test_preview_retains_settings_and_targets(self):
         preview = self.preview()
