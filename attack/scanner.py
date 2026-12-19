@@ -179,6 +179,7 @@ def _scan(ifname, duration=None, progress_cb=None, stop_flag=None):
     iface_name = iface_mod.iface_name(ifname)
     budget = float(duration if duration is not None else 8)
     end = time.time() + budget
+    driver = iface_mod._driver_of(iface_name)
 
     # A prior attack can leave the external adapter in monitor mode (ifconfig
     # shows PROMISC + an UNSPEC hwaddr), where a normal scan returns nothing.
@@ -210,10 +211,27 @@ def _scan(ifname, duration=None, progress_cb=None, stop_flag=None):
         tool_t = max(1.5, min(_remaining(), 6.0))
 
         # Try `iw` first (absolute path — systemd PATH lacks /usr/sbin).
-        out = run([IW, "dev", iface_name, "scan"], timeout=tool_t)
-        if out is not None and out.returncode != 0:
-            _log("iw rc=%s err=%s" % (out.returncode, (out.stderr or "")[:80]))
-        parsed = _parse_iw(out.stdout) if out and out.returncode == 0 else []
+        parsed = []
+        if driver == "mt76x2u":
+            # MediaTek MT7612U: plain `iw dev <if> scan` blocks / returns
+            # EBUSY after firmware load; trigger + dump works reliably.
+            trig = run([IW, "dev", iface_name, "scan", "trigger"], timeout=2)
+            if trig is not None and trig.returncode != 0:
+                _log("iw trigger rc=%s err=%s" % (
+                    trig.returncode, (trig.stderr or "")[:60]))
+            # Let the trigger-driven scan cover all channels before dumping;
+            # dumping too early returns only the first few BSSes.
+            wait = min(4.5, max(0.5, _remaining() - 0.5))
+            if not (stop_flag and stop_flag.is_set()):
+                time.sleep(wait)
+                dump = run([IW, "dev", iface_name, "scan", "dump"], timeout=2)
+                if dump is not None and dump.returncode == 0:
+                    parsed = _parse_iw(dump.stdout)
+        else:
+            out = run([IW, "dev", iface_name, "scan"], timeout=tool_t)
+            if out is not None and out.returncode != 0:
+                _log("iw rc=%s err=%s" % (out.returncode, (out.stderr or "")[:80]))
+            parsed = _parse_iw(out.stdout) if out and out.returncode == 0 else []
 
         if not parsed and _remaining() >= 1.5:
             out2 = run([IWLIST, iface_name, "scan"],
