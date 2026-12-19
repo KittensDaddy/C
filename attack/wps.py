@@ -12,6 +12,7 @@ import os
 import re
 import select
 import shutil
+import signal
 import subprocess
 import time
 
@@ -101,21 +102,52 @@ def _clear_session(bssid):
 
 
 def _stop_proc(proc):
+    """Stop a tool the way wifite does: SIGINT (graceful), then TERM, then KILL.
+
+    Opening/closing the monitor netdev right after sending SIGTERM to reaver
+    while it has USB frames in flight wedges rtw88 firmware (status -71).
+    Reaver handles SIGINT cleanly and closes its socket before we change the
+    interface mode, so always give it the graceful interrupt first.
+    """
     if not proc:
         return
     try:
-        if proc.stdin:
-            try:
-                proc.stdin.close()
-            except Exception:  # noqa: BLE001
-                pass
-        proc.terminate()
-        proc.wait(timeout=3)
-    except Exception:  # noqa: BLE001
+        if proc.poll() is not None:
+            return
+        try:
+            proc.send_signal(signal.SIGINT)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.wait(timeout=2.0)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        try:
+            proc.terminate()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            proc.wait(timeout=0.5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
         try:
             proc.kill()
         except Exception:  # noqa: BLE001
             pass
+        try:
+            proc.wait(timeout=1.0)
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        try:
+            if proc.stdin:
+                proc.stdin.close()
+        except Exception:  # noqa: BLE001
+            pass
+        # Let the driver drain the last USB RX/TX URBs before monitor teardown.
+        time.sleep(0.2)
 
 
 def _spawn(cmd, clear_bssid=None):
@@ -167,14 +199,18 @@ def _build_cmd(tool, mon, target, ignore_locks):
             cmd.append("-L")
         cmd.append(mon)
         return cmd
-    # -S (small DH keys): Pi Zero 2 W is slow enough at full WPS DH modexp
-    # that the AP times out waiting for M2 and re-sends M1 (confirmed live —
-    # M1 retransmitted 3x then WSC NACK, code 0x04, despite clean beacon/
-    # assoc RX). Small keys cut that compute time and remove the AP-side
-    # timeout window.
-    cmd = [tools.REAVER, "-i", mon, "-b", bssid, "-K", "-N", "-S", "-vv"]
+    # Match wifite's proven reaver invocation on rtw88: long options and no
+    # -S (small-DH). Adding -S made reaver differ from the stable wifite path;
+    # wifite's reaver works on this adapter uninterrupted.
+    cmd = [tools.REAVER, "--interface", mon, "--bssid", bssid]
     if channel:
-        cmd += ["-c", channel]
+        cmd += ["--channel", channel]
+        try:
+            if int(channel) > 14:
+                cmd.append("--5ghz")
+        except (TypeError, ValueError):
+            pass
+    cmd += ["-vv", "-N", "-K"]
     if ignore_locks:
         cmd.append("-L")
     return cmd

@@ -142,7 +142,7 @@ class JobController:
         # Never use the internal radio as a fallback and never auto-recover USB.
         adapter = interface.pick_external(interface._ls_interfaces())
         if not adapter:
-            raise ValueError('External Wi-Fi adapter unavailable; reconnect it')
+            raise ValueError('External USB Wi-Fi adapter missing; replug it or reboot the box')
         return adapter
 
     def _submit(self, kind, operation):

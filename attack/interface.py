@@ -172,31 +172,34 @@ def _ext_usb_device():
 
 
 def _usb_reset(dev):
-    """Reset a wedged-but-still-enumerated device: `authorized` toggle, then
-    usbreset (USBDEVFS_RESET). Returns True if either ran."""
-    ok = False
-    auth = "/sys/bus/usb/devices/%s/authorized" % dev["name"]
-    if os.path.exists(auth):
-        r = run(["sh", "-c",
-                 "echo 0 > %s; sleep 1; echo 1 > %s" % (auth, auth)], timeout=8)
-        ok = r is not None
+    """Reset a wedged-but-still-enumerated device via USBDEVFS_RESET.
+
+    Prefer `usbreset` (ioctl) over toggling `authorized`: writing 0 to
+    `authorized` removes the child interfaces immediately, and if the card
+    then drops off the bus the matching write 1 fails with ENOENT.
+    """
     usbreset = shutil.which("usbreset") or (
         "/usr/bin/usbreset" if os.path.exists("/usr/bin/usbreset") else None)
     if usbreset:
         # usbreset takes "BBB/DDD", not a /dev/bus/... path.
         r = run([usbreset, "%s/%s" % (dev["bus"], dev["dev"])], timeout=8)
-        ok = ok or (r is not None)
-    return ok
+        return r is not None
+    auth = "/sys/bus/usb/devices/%s/authorized" % dev["name"]
+    if os.path.exists(auth):
+        r = run(["sh", "-c",
+                 "echo 0 > %s; sleep 1; echo 1 > %s" % (auth, auth)], timeout=8)
+        return r is not None
+    return False
 
 
 def recover_external_usb(wait=3.0, force=False):
-    """Revive a missing external USB Wi‑Fi — light steps first, stop early.
+    """Revive a missing external USB Wi‑Fi without hammering the USB bus.
 
-    Order matters: firmware re-download (module reload) -> USB reset while the
-    device is still enumerable -> unbind/rebind -> bus power. On the Pi Zero 2 W
-    VBUS is hardwired and the dwc_otg controller can't be hot-reset, so once the
-    device has dropped off the bus (error -71) only a reboot recovers it — the
-    module options in /etc/modprobe.d/rtw88.conf are what actually prevent that.
+    If the device is still enumerated but its netdev vanished, reload rtw88 /
+    reset the device. If it dropped off the bus (error -71), writing 1 to the
+    Pi's USB buspower sysfs attribute re-enumerates the port — verified to
+    bring the RTL8822BU back without a reboot. Never write 0 there: cutting
+    bus power is unnecessary and leaves the port off on this hardware.
     """
     global _last_recover_ts
     ext = _quick_ext()
@@ -213,27 +216,26 @@ def recover_external_usb(wait=3.0, force=False):
 
     dev = _ext_usb_device()
 
-    # 1) Full rtw88 stack reload — re-downloads firmware when the netdev is
-    #    gone but the device is still on the bus (~1-2s).
-    run(["modprobe", "-r", "rtw88_8822bu", "rtw88_usb", "rtw88_8822b",
-         "rtw88_core"], timeout=8)
-    run(["modprobe", "rtw88_8822bu"], timeout=8)
-    time.sleep(1.0)
-    ext = _quick_ext()
-    if ext:
-        _log("external recovered after modprobe reload")
-        return ext
-
-    # 2) USB reset (authorized toggle + usbreset) — early wedge, device present.
-    if dev and _usb_reset(dev):
+    # 1) Device still on the bus (netdev gone): reload firmware, then reset.
+    #    A module reload re-downloads firmware without cutting USB port power
+    #    (verified on Pi: device re-enumerates and works again).
+    if dev:
+        run(["modprobe", "-r", "rtw88_8822bu", "rtw88_usb", "rtw88_8822b",
+             "rtw88_core"], timeout=8)
+        run(["modprobe", "rtw88_8822bu"], timeout=8)
         time.sleep(1.0)
         ext = _quick_ext()
         if ext:
-            _log("external recovered after USB reset")
+            _log("external recovered after modprobe reload")
             return ext
 
-    # 3) Unbind/rebind the USB device.
-    if dev:
+        if _usb_reset(dev):
+            time.sleep(1.0)
+            ext = _quick_ext()
+            if ext:
+                _log("external recovered after USB reset")
+                return ext
+
         run(["sh", "-c",
              "echo %s > /sys/bus/usb/drivers/usb/unbind 2>/dev/null; "
              "sleep 1; "
@@ -245,21 +247,21 @@ def recover_external_usb(wait=3.0, force=False):
             _log("external recovered after unbind: %s" % (ext,))
             return ext
 
-    # 4) Bus power only if still gone (last resort; VBUS hardwired on Zero 2 W).
+    # 2) Off the bus (or still missing): re-enable the USB port. Writing 1
+    #    triggers re-enumeration without a reboot; do NOT write 0 first.
     buspower = "/sys/devices/platform/soc/3f980000.usb/buspower"
-    run(["sh", "-c",
-         "if [ -w %s ]; then echo 0 > %s; sleep 2; echo 1 > %s; fi"
-         % (buspower, buspower, buspower)], timeout=8)
-    run(["modprobe", "rtw88_8822bu"], timeout=5)
+    if os.path.exists(buspower):
+        _log("external missing — USB port re-enable")
+        run(["sh", "-c", "echo 1 > %s" % buspower], timeout=8)
+        deadline = time.time() + max(2.0, float(wait))
+        while time.time() < deadline:
+            ext = _quick_ext()
+            if ext:
+                _log("external recovered after USB port re-enable: %s" % (ext,))
+                return ext
+            time.sleep(0.4)
 
-    deadline = time.time() + max(1.0, float(wait))
-    while time.time() < deadline:
-        ext = _quick_ext()
-        if ext:
-            _log("external recovered: %s" % (ext,))
-            return ext
-        time.sleep(0.4)
-    _log("external still missing after USB recover — reboot needed")
+    _log("external still missing after USB recover — replug adapter or reboot")
     return None
 
 
@@ -337,7 +339,15 @@ def iface_name(iface):
 
 
 def is_in_monitor(ifname):
-    out = run(["/usr/sbin/iwconfig", iface_name(ifname)], timeout=2)
+    """True if the netdev is in monitor mode (sysfs type 803, fast path)."""
+    name = iface_name(ifname)
+    try:
+        with open("/sys/class/net/%s/type" % name) as stream:
+            if stream.read().strip() == "803":
+                return True
+    except OSError:
+        return False
+    out = run(["/usr/sbin/iwconfig", name], timeout=2)
     return bool(out and "Mode:Monitor" in out.stdout)
 
 
@@ -369,39 +379,68 @@ def lock_channel(mon, channel):
     return False
 
 
+def disable_power_save(ifname):
+    """Turn off mac80211 power save — rtw88 firmware can wedge waking from PS."""
+    name = iface_name(ifname)
+    for iw in ("/usr/sbin/iw", "iw"):
+        result = run([iw, "dev", name, "set", "power_save", "off"], timeout=3)
+        if result is not None and result.returncode == 0:
+            return True
+    return False
+
+
+def _iw_set_type(name, mode):
+    """Switch the single netdev type via nl80211 (no airmon-ng / extra VIF).
+
+    Never use `airmon-ng start`: on mac80211 it creates a second monitor VIF
+    (`wlan0mon`) alongside `wlan0`; rtw88 is single-role and that extra-VIF
+    firmware transition is what hard-wedges the RTL8822BU (`error -71`).
+    """
+    for iw in ("/usr/sbin/iw", "iw"):
+        result = run([iw, "dev", name, "set", "type", mode], timeout=5)
+        if result is not None and result.returncode == 0:
+            return True
+    result = run(["iwconfig", name, "mode",
+                  "monitor" if mode == "monitor" else "managed"], timeout=3)
+    return bool(result is not None and result.returncode == 0)
+
+
 def enable_monitor(ifname):
-    """Return the actual monitor interface name, or None on failure."""
+    """Return the monitor interface name (same netdev), or None on failure."""
     name = iface_name(ifname)
     if is_in_monitor(name):
         return name
-    before = {item[0] for item in get_interfaces()}
-    result = run(["/usr/sbin/airmon-ng", "start", name], timeout=10)
-    if result is not None:
-        time.sleep(0.2)
-        candidates = [name + "mon", name]
-        candidates += [n for n, _ in get_interfaces() if n not in before]
-        for candidate in candidates:
-            if is_in_monitor(candidate):
-                return candidate
-    if run(["ip", "link", "set", name, "down"], timeout=3) is not None:
-        changed = run(["iw", "dev", name, "set", "type", "monitor"], timeout=3)
-        run(["ip", "link", "set", name, "up"], timeout=3)
-        if changed is not None and changed.returncode == 0 and is_in_monitor(name):
-            return name
+    if not os.path.exists("/sys/class/net/%s" % name):
+        return None
+    disable_power_save(name)
+    run(["ip", "link", "set", name, "down"], timeout=3)
+    ok = _iw_set_type(name, "monitor")
+    run(["ip", "link", "set", name, "up"], timeout=3)
+    time.sleep(0.15)
+    if ok and is_in_monitor(name):
+        _log("monitor mode: %s" % name)
+        return name
     return None
 
 
 def disable_monitor(ifname):
     name = iface_name(ifname)
-    # Airmon-created names should be stopped before attempting managed mode.
-    stopped = run(["/usr/sbin/airmon-ng", "stop", name], timeout=10)
-    if stopped is not None and stopped.returncode == 0:
+    if not os.path.exists("/sys/class/net/%s" % name) and name.endswith("mon"):
+        base = name[:-3]
+        if os.path.exists("/sys/class/net/%s" % base):
+            name = base
+    if not os.path.exists("/sys/class/net/%s" % name):
+        return False
+    # Already managed: do NOT issue another down/type/up cycle. Redundant
+    # mode transitions after OneShot/reaver are what wedged rtw88 firmware.
+    if not is_in_monitor(name):
+        run(["ip", "link", "set", name, "up"], timeout=3)
         return True
     down = run(["ip", "link", "set", name, "down"], timeout=3)
-    changed = run(["iw", "dev", name, "set", "type", "managed"], timeout=3)
+    changed = _iw_set_type(name, "managed")
     run(["ip", "link", "set", name, "up"], timeout=3)
-    return bool(down is not None and changed is not None and
-                changed.returncode == 0)
+    disable_power_save(name)
+    return bool(down is not None and changed and not is_in_monitor(name))
 
 
 @contextmanager

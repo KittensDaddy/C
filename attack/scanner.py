@@ -182,14 +182,16 @@ def _scan(ifname, duration=None, progress_cb=None, stop_flag=None):
 
     # A prior attack can leave the external adapter in monitor mode (ifconfig
     # shows PROMISC + an UNSPEC hwaddr), where a normal scan returns nothing.
-    # Force it back to managed + up unconditionally before scanning.
+    # Only switch type when actually in monitor; a managed iface just needs up
+    # (avoid redundant down/type/up transitions that stress rtw88 firmware).
     try:
-        iface_mod.disable_monitor(iface_name)
+        if iface_mod.is_in_monitor(iface_name):
+            iface_mod.disable_monitor(iface_name)
+        else:
+            run([IP, "link", "set", iface_name, "up"], timeout=3)
+            iface_mod.disable_power_save(iface_name)
     except Exception:  # noqa: BLE001
         pass
-    run([IP, "link", "set", iface_name, "down"], timeout=3)
-    run([IW, "dev", iface_name, "set", "type", "managed"], timeout=3)
-    run([IP, "link", "set", iface_name, "up"], timeout=3)
     # Settle eats into the budget; keep it short on rush scans.
     settle = min(0.4, max(0.0, end - time.time() - 1.0))
     if settle > 0:

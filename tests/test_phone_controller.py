@@ -5,14 +5,16 @@ import http.client
 import json
 import os
 from pathlib import Path
+import signal
 import stat
+import subprocess
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
 import config
-from attack import orchestrator
+from attack import orchestrator, wps
 from attack.model import AttackResult
 from controller.jobs import Busy, DEFAULTS, JobController, validate_settings
 from controller.private import (
@@ -367,8 +369,66 @@ class JobTests(unittest.TestCase):
             self.assertTrue(result.cancelled)
             restore.assert_called_once_with(preserve_management=True)
             external.assert_not_called()
-            self.assertTrue(all(call.args[0] == 'wlan1' for call in managed.call_args_list))
+            managed.assert_called_once_with('wlan1', False)
             disable.assert_called_once_with('wlan1')
+
+    def test_wps_reaver_matches_wifite_flags(self):
+        target = dict(bssid='02:00:00:00:00:01', channel='6')
+        cmd = wps._build_cmd('reaver', 'wlan1', target, ignore_locks=False)
+        self.assertIn('--interface', cmd)
+        self.assertIn('wlan1', cmd)
+        self.assertIn('--bssid', cmd)
+        self.assertIn('--channel', cmd)
+        self.assertIn('-K', cmd)
+        self.assertIn('-N', cmd)
+        self.assertIn('-vv', cmd)
+        self.assertNotIn('-S', cmd)
+        self.assertNotIn('--5ghz', cmd)
+        cmd5 = wps._build_cmd('reaver', 'wlan1',
+                              dict(bssid='02:00:00:00:00:01', channel='40'),
+                              ignore_locks=False)
+        self.assertIn('--5ghz', cmd5)
+
+    def test_disable_monitor_noop_when_already_managed(self):
+        from attack import interface
+        with patch.object(interface.os.path, 'exists', return_value=True), \
+             patch.object(interface, 'is_in_monitor', return_value=False), \
+             patch.object(interface, 'run') as run:
+            self.assertTrue(interface.disable_monitor('wlan1'))
+            run.assert_called_once()
+            self.assertEqual(run.call_args.args[0][:2], ['ip', 'link'])
+
+    def test_wps_stop_proc_interrupts_before_terminate(self):
+        class FakeProc:
+            def __init__(self):
+                self.stdin = None
+                self.calls = []
+                self.wait_times = 0
+
+            def poll(self):
+                return None
+
+            def send_signal(self, sig):
+                self.calls.append(('signal', sig))
+
+            def wait(self, timeout=None):
+                self.wait_times += 1
+                if self.wait_times == 1:
+                    raise subprocess.TimeoutExpired('reaver', timeout)
+                return 0
+
+            def terminate(self):
+                self.calls.append(('terminate', None))
+
+            def kill(self):
+                self.calls.append(('kill', None))
+
+        proc = FakeProc()
+        with patch.object(wps.time, 'sleep'):
+            wps._stop_proc(proc)
+        self.assertEqual(proc.calls[0], ('signal', signal.SIGINT))
+        self.assertEqual(proc.calls[1], ('terminate', None))
+        self.assertNotIn(('kill', None), proc.calls)
 
 
 def controller_camera():

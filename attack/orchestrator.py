@@ -421,15 +421,21 @@ def _retry_pending_oneshot(pending, pending_getpsk, mon, iface, iface_name,
                 tools.log("oneshot-pass miss %s %s (%s)"
                           % (r.get("bssid"), r.get("essid"), r.get("reason")))
     finally:
-        # Restore monitor for the GETPSK retry pass / run cleanup.
         if managed:
             # oneshot leaks its wpa_supplicant (oneshot.c quit() is never
-            # called) — kill it before re-entering monitor mode.
+            # called) — kill it before any mode change or next tool.
             oneshot_wps.kill_leftover_wpas(managed)
-            new_mon = wps.to_monitor(iface_name or managed or mon)
-            if new_mon:
-                mon = new_mon
-                config.Runtime.monitor_iface = new_mon
+            if pending_getpsk:
+                # GETPSK retry pass needs monitor mode; switch once.
+                new_mon = wps.to_monitor(iface_name or managed or mon)
+                if new_mon:
+                    mon = new_mon
+                    config.Runtime.monitor_iface = new_mon
+            else:
+                # Leave the radio in managed mode and let the orchestrator
+                # cleanup see it is already managed (no extra mode flip).
+                config.Runtime.monitor_iface = None
+                mon = None
     tools.log("oneshot-pass done ok=%d/%d" % (got, total))
     return got
 
@@ -560,14 +566,15 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
         run_id, (preset or {}).get("name") if preset else "config"))
 
     try:
-        # Scan while NM can still drive the card — unmanage AFTER target list.
+        # Wifite runs with NetworkManager out of the way for the whole attack.
+        # Unmanage before scanning/monitor so NM can't hop channels or reclaim
+        # wlan0 during a mode transition.
+        _nm_set_managed(iface_name, False)
         targets = _resolve_targets(iface_name, req, preset, status_cb, stop_flag)
         if not targets:
             return AttackResult(ok=False, error="scan empty",
                                 monitor_iface=iface_name,
                                 elapsed=time.time() - start)
-
-        _nm_set_managed(iface_name, False)
 
         mon = iface_mod.enable_monitor(iface_name)
         if not mon:
@@ -578,7 +585,12 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                 iface_name = iface_mod.iface_name(iface)
                 mon = iface_mod.enable_monitor(iface_name)
             if not mon:
-                return AttackResult(ok=False, error="monitor mode failed",
+                if not iface_mod.pick_external():
+                    err = ("External USB Wi-Fi adapter missing — "
+                           "replug it or reboot the box")
+                else:
+                    err = "monitor mode failed on %s" % iface_name
+                return AttackResult(ok=False, error=err,
                                     monitor_iface=iface_name,
                                     elapsed=time.time() - start)
         config.Runtime.monitor_iface = mon
@@ -710,20 +722,20 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
             stop_flag, results)
     finally:
         iface_mod.disable_monitor(config.Runtime.monitor_iface or iface_name)
-        _nm_set_managed(iface_name, True)
+        # In AP mode (preserve_management=True) leave the external radio
+        # unmanaged — handing it to NetworkManager immediately after monitor
+        # teardown races the rtw88 firmware transition and wedges the card.
+        if not req.preserve_management:
+            _nm_set_managed(iface_name, True)
         config.Runtime.monitor_iface = None
-        # If the external card hard-wedged (dropped off the bus), no software
-        # can revive it on the Pi Zero 2 W — reboot the box so the adapter comes
-        # back automatically instead of staying dead until a manual reboot.
-        # Delayed so the run-metric + UI finish first (cracked.json is already saved).
+        # If the external card vanished mid-run, try one non-reboot recovery
+        # (rtw88 reload / USB reset / USB port re-enable). Never schedule an
+        # automatic reboot: the AP must stay up and recovery should succeed
+        # without dropping the phone's connection.
         try:
             if not req.preserve_management and not iface_mod.pick_external():
-                if not iface_mod.recover_external_usb(wait=2.0):
-                    tools.log("usb hard-dead after attack — rebooting in 30s")
-                    iface_mod.run(
-                        ["sh", "-c",
-                         "nohup sh -c 'sleep 30; reboot' >/dev/null 2>&1 &"],
-                        timeout=5)
+                if not iface_mod.recover_external_usb(wait=3.0):
+                    tools.log("usb still missing after attack — replug adapter or reboot")
         except Exception:  # noqa: BLE001
             pass
         # Restart NM so the internal wl0 reconnects to its home network (restores

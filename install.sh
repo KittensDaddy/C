@@ -343,25 +343,30 @@ options rtw88_usb switch_usb_mode=N
 EOF
     info "wrote /etc/modprobe.d/rtw88.conf (disable_lps_deep, switch_usb_mode=N)"
 
-    chmod +x "$PROJECT_DIR/attack/usb_watchdog.sh"
-    local f="/etc/systemd/system/wifi-usb-watchdog.service"
-    cat > "$f" <<EOF
-[Unit]
-Description=External wifi adapter USB wedge watchdog
-After=basic.target
-
-[Service]
-Type=simple
-ExecStart=/bin/bash $PROJECT_DIR/attack/usb_watchdog.sh
-Restart=always
-RestartSec=3
-
-[Install]
-WantedBy=multi-user.target
+    # Keep USB runtime autosuspend off for the RTL8822BU; autosuspend during
+    # monitor/attack traffic is another firmware-wedge trigger.
+    cat > /etc/udev/rules.d/99-wifibox-rtl8822bu.rules <<'EOF'
+ACTION=="add", SUBSYSTEM=="usb", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b812", ATTR{power/control}="on", ATTR{power/autosuspend_delay_ms}="-1000"
 EOF
-    systemctl daemon-reload
-    systemctl enable --now wifi-usb-watchdog.service >> "$LOG" 2>&1 || true
-    ok "wifi-usb-watchdog.service enabled (auto-recovers wedged external adapter)"
+    udevadm control --reload-rules >> "$LOG" 2>&1 || true
+    udevadm trigger --subsystem-match=usb >> "$LOG" 2>&1 || true
+
+    # Disable NetworkManager Wi-Fi power save too (rtw88 USB firmware can wedge
+    # waking from PS). conf.d is read alphabetically, so zz- wins over defaults.
+    cat > /etc/NetworkManager/conf.d/zz-wifibox-wifi-powersave-off.conf <<'EOF'
+[connection]
+wifi.powersave = 2
+EOF
+    systemctl reload NetworkManager >> "$LOG" 2>&1 || true
+
+    chmod +x "$PROJECT_DIR/attack/usb_watchdog.sh"
+    # The old watchdog hammered unbind/modprobe/buspower every 8s after the
+    # adapter dropped off the bus. Keep the safe script for manual use, but
+    # do not enable the service; recovery is handled by attack/interface.py.
+    systemctl disable --now wifi-usb-watchdog.service >> "$LOG" 2>&1 || true
+    rm -f /etc/systemd/system/wifi-usb-watchdog.service
+    systemctl daemon-reload >> "$LOG" 2>&1 || true
+    ok "USB autosuspend disabled for RTL8822BU; unsafe wedge watchdog disabled"
 }
 
 # ---- [8] tailscale ----------------------------------------------------------
