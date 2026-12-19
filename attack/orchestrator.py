@@ -576,6 +576,14 @@ def _run(iface, preset=None, progress_cb=None, status_cb=None, stop_flag=None,
                                 monitor_iface=iface_name,
                                 elapsed=time.time() - start)
 
+        # rtw88 monitor RX stops receiving beacons after a previous monitor or
+        # OneShot session (iw still reports monitor). Wifite keeps monitor for
+        # the whole session; reload firmware here before every attack run.
+        reloaded = iface_mod.reset_external_driver(iface_name)
+        if reloaded:
+            iface_name = reloaded
+            iface = reloaded
+            _nm_set_managed(iface_name, False)
         mon = iface_mod.enable_monitor(iface_name)
         if not mon:
             # Card may have wedged between scan and monitor — one recover retry.

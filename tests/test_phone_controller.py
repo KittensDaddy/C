@@ -359,7 +359,8 @@ class JobTests(unittest.TestCase):
         request = self.jobs.previews[preview_id][1]
         stop = threading.Event()
         stop.set()
-        with patch.object(orchestrator.iface_mod, 'enable_monitor', return_value='wlan1'), \
+        with patch.object(orchestrator.iface_mod, 'reset_external_driver', return_value='wlan1') as reset, \
+             patch.object(orchestrator.iface_mod, 'enable_monitor', return_value='wlan1'), \
              patch.object(orchestrator.iface_mod, 'disable_monitor') as disable, \
              patch.object(orchestrator, '_nm_set_managed') as managed, \
              patch.object(orchestrator.iface_mod, 'pick_external') as external, \
@@ -369,7 +370,8 @@ class JobTests(unittest.TestCase):
             self.assertTrue(result.cancelled)
             restore.assert_called_once_with(preserve_management=True)
             external.assert_not_called()
-            managed.assert_called_once_with('wlan1', False)
+            reset.assert_called_once_with('wlan1')
+            managed.assert_any_call('wlan1', False)
             disable.assert_called_once_with('wlan1')
 
     def test_wps_reaver_matches_wifite_flags(self):
@@ -388,6 +390,12 @@ class JobTests(unittest.TestCase):
                               dict(bssid='02:00:00:00:00:01', channel='40'),
                               ignore_locks=False)
         self.assertIn('--5ghz', cmd5)
+        bully = wps._build_cmd('bully', 'wlan1',
+                               dict(bssid='02:00:00:00:00:01', channel='40'),
+                               ignore_locks=False)
+        self.assertIn('--pixiewps', bully)
+        self.assertIn('--nofcs', bully)
+        self.assertIn('--5ghz', bully)
 
     def test_disable_monitor_noop_when_already_managed(self):
         from attack import interface

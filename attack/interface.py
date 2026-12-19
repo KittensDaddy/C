@@ -286,6 +286,47 @@ def _reload_rtw88(ifname):
     return name
 
 
+def reset_external_driver(ifname, wait=8.0):
+    """Reload the rtw88 stack before a new monitor session.
+
+    rtw88_8822bu monitor RX stops receiving beacons after a prior
+    monitor/OneShot cycle even though `iw` still reports monitor mode. Wifite
+    enters monitor once and attacks until exit; the web app enters/exits per
+    job, so reset firmware before each attack run. Returns the external iface
+    name (usually wlan0) or None.
+    """
+    name = iface_name(ifname)
+    _log("driver reset before monitor: %s" % name)
+    run(["ip", "link", "set", name, "down"], timeout=3)
+    run(["modprobe", "-r", "rtw88_8822bu", "rtw88_usb", "rtw88_8822b",
+         "rtw88_core"], timeout=10)
+    time.sleep(0.4)
+    run(["modprobe", "rtw88_8822bu"], timeout=10)
+    deadline = time.time() + max(2.0, float(wait))
+    found = None
+    while time.time() < deadline:
+        ext = _quick_ext()
+        if ext:
+            found = iface_name(ext)
+            break
+        time.sleep(0.3)
+    if not found:
+        _log("driver reset: external iface did not return")
+        return None
+    # The recreated netdev is new to NetworkManager; stop it grabbing the
+    # external card / auto-connecting home Wi-Fi during the attack.
+    for nmcli in (shutil.which("nmcli"), "/usr/bin/nmcli"):
+        if not nmcli:
+            continue
+        r = run([nmcli, "device", "set", found, "managed", "no"], timeout=5)
+        if r is not None and r.returncode == 0:
+            break
+    run(["ip", "link", "set", found, "up"], timeout=3)
+    disable_power_save(found)
+    _log("driver reset ready: %s" % found)
+    return found
+
+
 def refresh_external(ifname):
     """Reload the rtw88 stack to re-download firmware, then re-enter monitor.
 
